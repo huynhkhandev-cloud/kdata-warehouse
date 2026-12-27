@@ -4,7 +4,7 @@ namespace pipelines;
 pub struct PipelineRecord { pub id: str, pub workspace_id: str, pub name: str, pub source_id: str }
 
 @derive(sql.Row)
-pub struct RunRecord { pub id: str, pub pipeline_id: str, pub workspace_id: str, pub state: str, pub reservation_id: str, pub failure_reason: str }
+pub struct RunRecord { pub id: str, pub pipeline_id: str, pub workspace_id: str, pub state: str, pub reservation_id: str, pub failure_reason: str, pub rows_copied: i64 }
 
 pub fn insert_pipeline(id: str, workspace_id: str, name: str, source_id: str, created_by: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO pipelines.pipelines (id, workspace_id, name, source_id, created_by) VALUES ($id, $workspace_id, $name, $source_id, $created_by)".exec()?
@@ -15,11 +15,11 @@ pub fn find_pipeline(workspace_id: str, id: str) -> Option<PipelineRecord> needs
 }
 
 pub fn find_run_by_key(workspace_id: str, idempotency_key: str) -> Option<RunRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, pipeline_id, workspace_id, state, reservation_id, failure_reason FROM pipelines.runs WHERE workspace_id = $workspace_id AND idempotency_key = $idempotency_key".query_opt<RunRecord>()?
+    sql"SELECT id, pipeline_id, workspace_id, state, reservation_id, failure_reason, rows_copied FROM pipelines.runs WHERE workspace_id = $workspace_id AND idempotency_key = $idempotency_key".query_opt<RunRecord>()?
 }
 
 pub fn find_run(id: str) -> Option<RunRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, pipeline_id, workspace_id, state, reservation_id, failure_reason FROM pipelines.runs WHERE id = $id".query_opt<RunRecord>()?
+    sql"SELECT id, pipeline_id, workspace_id, state, reservation_id, failure_reason, rows_copied FROM pipelines.runs WHERE id = $id".query_opt<RunRecord>()?
 }
 
 pub fn insert_run(id: str, pipeline_id: str, workspace_id: str, reservation_id: str, idempotency_key: str) -> () needs { sql.Db } fails { sql.Error } {
@@ -40,11 +40,11 @@ pub fn list_pipelines(workspace_id: str) -> Vec<PipelineSummary> needs { sql.Db 
 }
 
 @derive(sql.Row)
-pub struct RunSummary { pub id: str, pub state: str, pub created_at: str, pub failure_reason: str }
+pub struct RunSummary { pub id: str, pub state: str, pub created_at: str, pub failure_reason: str, pub rows_copied: i64 }
 
 /// Newest first, at most 50.
 pub fn list_runs(workspace_id: str, pipeline_id: str) -> Vec<RunSummary> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, failure_reason FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY pipelines.runs.created_at DESC LIMIT 50".query_as<RunSummary>()?
+    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, failure_reason, rows_copied FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY pipelines.runs.created_at DESC LIMIT 50".query_as<RunSummary>()?
 }
 
 /// Records a short, fixed-vocabulary reason on a run; it never holds provider or row data.
@@ -62,4 +62,9 @@ pub fn delete_pipeline_cascade(workspace_id: str, id: str) -> bool needs { sql.D
     let _ = sql"DELETE FROM pipelines.schedules WHERE pipeline_id = $id AND workspace_id = $workspace_id".exec()?
     let changed = sql"DELETE FROM pipelines.pipelines WHERE workspace_id = $workspace_id AND id = $id".exec()?
     changed == 1
+}
+
+/// Records how many rows a successful copy wrote.
+pub fn set_run_rows_copied(id: str, rows: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pipelines.runs SET rows_copied = $rows WHERE id = $id".exec()?
 }

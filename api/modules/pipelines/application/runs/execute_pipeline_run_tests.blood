@@ -23,6 +23,8 @@ test "a run copies rows into the target dataset, succeeds once, and a stepless r
             let run = start_pipeline_run(ws, owner, pipeline, "run-1")?
             assert execute_pipeline_run(run.clone()) == ExecutionResult.Succeeded
             assert warehouse.count_rows(ws, target)? == 2
+            let .Some(done) = find_run(run.clone())? else { fail PipelineError.Internal }
+            assert done.rows_copied == 2
             assert execute_pipeline_run(run.clone()) == ExecutionResult.NotRunnable
             assert warehouse.count_rows(ws, target)? == 2
 
