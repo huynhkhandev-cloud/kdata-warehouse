@@ -74,6 +74,7 @@ export KDATA_MASTER_KEY="$(openssl rand -hex 32)"   # seals stored credentials; 
 export KDATA_PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)"   # HMAC key for payment webhooks; unset means every webhook is rejected
 cd api/cmd/kdata && blood run -- migrate   # applies pending migrations of every module
 cd api/cmd/kdata && blood run -- serve     # HTTP API on KDATA_HTTP_PORT (default 8080)
+cd api/cmd/kdata && blood run -- work      # same pass in a loop; KDATA_WORKER_INTERVAL_SECS (default 5), KDATA_WORKER_MAX_ROUNDS (0 = until stopped)
 cd api/cmd/kdata && blood run -- work-once # run due pipeline, email and AI-draft jobs once and exit (AI needs KDATA_AI_API_KEY, optional KDATA_AI_MODEL)
 ```
 
