@@ -1,0 +1,25 @@
+namespace email;
+
+@derive(std.Json)
+pub struct HttpEmailMessage { pub from: str, pub to: str, pub subject: str, pub html: str, pub text: str }
+
+/// Posts the message as JSON to the tenant's own endpoint with a bearer token. This payload shape
+/// is this project's own convention [A]; the tenant's endpoint must accept it. 2xx is accepted,
+/// 429 and 5xx retry, other statuses are permanent. The endpoint is checked again here because the
+/// stored value is data, and nothing is sent to a literal private address.
+pub fn send_via_http(endpoint: str, token: str, from: str, to: str, subject: str, html: str, text: str) -> ProviderResult needs { http.Client } {
+    if !kernel.endpoint_is_fetchable(endpoint.clone()) { return ProviderResult.PermanentFailure }
+    let message = HttpEmailMessage { from: from.clone(), to: to.clone(), subject: subject.clone(), html: html.clone(), text: text.clone() }
+    let base = http.ClientRequest.post(endpoint)
+    let request = try { base.with_bearer(token)?.with_json(message) } catch {
+        http.InvalidHeader.EmptyName => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.BadNameByte { .. } => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.BadValueByte { .. } => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.EmptyBearerToken => return ProviderResult.PermanentFailure,
+    }
+    let response = try { http.Client.execute(request)? } catch {
+        http.ClientError.Request { .. } => return ProviderResult.TransientFailure,
+        http.ClientError.Response { .. } => return ProviderResult.TransientFailure,
+    }
+    classify_postmark_status(response.status)
+}

@@ -13,6 +13,23 @@ pub fn configure_postmark(master_key: [u8], workspace_id: str, actor_id: str, fr
     if server_token.trim().len() == 0 { fail EmailError.MissingVariable }
     let id = kernel.new_identifier() catch { _ => fail EmailError.Internal }
     let sealed = kernel.seal_secret(master_key, "${workspace_id}|${id}", server_token) catch { _ => fail EmailError.Internal }
-    replace_provider_config(id.clone(), workspace_id.clone(), sender, sealed) catch { _ => fail EmailError.Storage }
+    replace_provider_config(id.clone(), workspace_id.clone(), "postmark", "", sender, sealed) catch { _ => fail EmailError.Storage }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.provider.configure", target: id.clone(), detail: "postmark" }) catch { _ => fail EmailError.Storage }
+}
+
+/// Stores a generic HTTPS email endpoint with its bearer token. The endpoint must be https and
+/// must not be a literal private or metadata address. Same permissions and plan switch as Postmark.
+pub fn configure_http_provider(master_key: [u8], workspace_id: str, actor_id: str, from_address: str, endpoint: str, token: str) -> () needs { sql.Db, std.sys.Random } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.UpdateWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.Suppressed,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    if !commercial.workspace_has_feature(workspace_id.clone(), "email.custom_provider") { fail EmailError.Suppressed }
+    let sender = normalize_recipient(from_address) catch { _ => fail EmailError.InvalidRecipient }
+    if !kernel.endpoint_is_fetchable(endpoint.clone()) { fail EmailError.InvalidRecipient }
+    let id = kernel.new_identifier() catch { _ => fail EmailError.Internal }
+    let sealed = kernel.seal_secret(master_key, "${workspace_id}|${id}", token) catch { _ => fail EmailError.Internal }
+    replace_provider_config(id.clone(), workspace_id.clone(), "http", endpoint, sender, sealed) catch { _ => fail EmailError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.provider.configure", target: id.clone(), detail: "http" }) catch { _ => fail EmailError.Storage }
 }

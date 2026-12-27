@@ -19,6 +19,10 @@ pub fn process_delivery(master_key: [u8], delivery_id: str) -> outbox.JobOutcome
         kernel.SealFault.Malformed => return outbox.JobOutcome.PermanentFailure,
         kernel.SealFault.Entropy => return outbox.JobOutcome.PermanentFailure,
     }
-    let result = send_via_postmark(token, provider.from_address.clone(), body.recipient.clone(), body.subject.clone(), body.html_body.clone(), body.text_body.clone())
+    let result = if provider.provider_kind == "http" {
+        send_via_http(provider.endpoint.clone(), token, provider.from_address.clone(), body.recipient.clone(), body.subject.clone(), body.html_body.clone(), body.text_body.clone())
+    } else {
+        send_via_postmark(token, provider.from_address.clone(), body.recipient.clone(), body.subject.clone(), body.html_body.clone(), body.text_body.clone())
+    }
     settle_delivery_result(delivery_id, result)
 }

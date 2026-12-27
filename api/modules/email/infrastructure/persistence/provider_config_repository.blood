@@ -1,16 +1,16 @@
 namespace email;
 
 @derive(sql.Row)
-pub struct ProviderConfigRecord { pub id: str, pub from_address: str, pub sealed_secret: str }
+pub struct ProviderConfigRecord { pub id: str, pub provider_kind: str, pub endpoint: str, pub from_address: str, pub sealed_secret: str }
 
 /// Replaces the workspace's active Postmark configuration. At most one is active per workspace.
-pub fn replace_provider_config(id: str, workspace_id: str, from_address: str, sealed_secret: str) -> () needs { sql.Db } fails { sql.Error } {
+pub fn replace_provider_config(id: str, workspace_id: str, provider_kind: str, endpoint: str, from_address: str, sealed_secret: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE email.provider_configs SET enabled = false WHERE workspace_id = $workspace_id AND enabled".exec()?
-    let _ = sql"INSERT INTO email.provider_configs (id, workspace_id, provider_kind, from_address, sealed_secret) VALUES ($id, $workspace_id, 'postmark', $from_address, $sealed_secret)".exec()?
+    let _ = sql"INSERT INTO email.provider_configs (id, workspace_id, provider_kind, endpoint, from_address, sealed_secret) VALUES ($id, $workspace_id, $provider_kind, $endpoint, $from_address, $sealed_secret)".exec()?
 }
 
 pub fn find_active_provider_config(workspace_id: str) -> Option<ProviderConfigRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, from_address, sealed_secret FROM email.provider_configs WHERE workspace_id = $workspace_id AND enabled".query_opt<ProviderConfigRecord>()?
+    sql"SELECT id, provider_kind, endpoint, from_address, sealed_secret FROM email.provider_configs WHERE workspace_id = $workspace_id AND enabled".query_opt<ProviderConfigRecord>()?
 }
 
 @derive(sql.Row)

@@ -58,3 +58,12 @@ pub fn email_migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 2026122716, name: "email_create_provider_configs", up: MIGRATION_PROVIDERS.clone() },
     ]
 }
+
+const MIGRATION_PROVIDER_ENDPOINT: str = r#"
+ALTER TABLE email.provider_configs ADD COLUMN endpoint text NOT NULL DEFAULT '';
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn email_endpoint_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122730, name: "email_add_provider_endpoint", up: MIGRATION_PROVIDER_ENDPOINT.clone() }]
+}

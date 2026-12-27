@@ -50,3 +50,34 @@ test "queued mail waits for a provider, then is delivered, settled and not sent 
         }
     }
 }
+
+test "a generic http provider receives the message and its answer is classified" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Http", "http-${tag}")?
+            let key = [5u8; 32]
+            let _ = sql"UPDATE commercial.subscriptions SET plan_version_id = 'plan-pro-v1' WHERE workspace_id = $ws".exec()?
+            let private = try { configure_http_provider(key, ws.clone(), owner.clone(), "noreply@example.com", "https://10.0.0.1/send", "t")?; EmailError.Internal } catch { e => e }
+            assert private == EmailError.InvalidRecipient
+            configure_http_provider(key, ws.clone(), owner.clone(), "noreply@example.com", "https://mail.example.com/send", "token-placeholder")?
+
+            let first = send_email(welcome(ws.clone(), "h1"))?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_post("/send", 202, "")
+                assert process_delivery(key, first.clone()) == outbox.JobOutcome.Succeeded
+            }
+            let .Some(done) = find_delivery(first)? else { fail EmailError.Internal }
+            assert done.state == "sent"
+
+            let second = send_email(welcome(ws.clone(), "h2"))?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_post("/send", 400, "")
+                assert process_delivery(key, second) == outbox.JobOutcome.PermanentFailure
+            }
+        }
+    }
+}
+

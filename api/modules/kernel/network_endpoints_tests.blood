@@ -1,4 +1,4 @@
-namespace data_sources;
+namespace kernel;
 
 test "hosts are extracted from https urls" {
     assert endpoint_host("https://API.Example.com:8443/v1/rows?x=1") == "api.example.com"

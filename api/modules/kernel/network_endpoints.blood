@@ -1,4 +1,4 @@
-namespace data_sources;
+namespace kernel;
 
 /// The host part of an https URL, lowercased, without port, userinfo or path. Empty when absent.
 pub fn endpoint_host(url: str) -> str {
@@ -35,5 +35,5 @@ pub fn host_is_forbidden(host: str) -> bool {
 }
 
 pub fn endpoint_is_fetchable(url: str) -> bool {
-    is_acceptable_http_endpoint(url.clone()) && !host_is_forbidden(endpoint_host(url))
+    (url.starts_with("https://") && !url.contains("@")) && !host_is_forbidden(endpoint_host(url))
 }

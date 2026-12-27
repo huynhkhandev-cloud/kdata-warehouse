@@ -10,15 +10,20 @@ pub struct SendEmailBody { pub template_key: str, pub recipient: str, pub variab
 pub struct ConfigureProviderBody { pub from_address: str, pub server_token: str }
 
 @derive(std.Json)
+pub struct ConfigureHttpProviderBody { pub from_address: str, pub endpoint: str, pub token: str }
+
+@derive(std.Json)
 pub struct DeliveryAcceptedBody { pub id: str }
 
 /// Route ids 900-999 belong to email.
 pub const ROUTE_SEND_EMAIL: u32 = 900u32
 pub const ROUTE_CONFIGURE_PROVIDER: u32 = 901u32
+pub const ROUTE_CONFIGURE_HTTP_PROVIDER: u32 = 902u32
 
 pub fn register_email_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/emails", ROUTE_SEND_EMAIL)?
     b.add(.Put, "/v1/workspaces/{id}/email-provider", ROUTE_CONFIGURE_PROVIDER)?
+    b.add(.Put, "/v1/workspaces/{id}/email-provider/http", ROUTE_CONFIGURE_HTTP_PROVIDER)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 900u32 && route_id < 1000u32 }
@@ -35,6 +40,11 @@ fn error_response(e: EmailError) -> http.Response {
 pub fn handle_email_request(req: http.Request, master_key: [u8]) -> http.Response needs { sql.Db, std.sys.Random } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let .Some(workspace_id) = req.param(0) else { return error_response(EmailError.TemplateNotFound) }
+    if req.route_id() == ROUTE_CONFIGURE_HTTP_PROVIDER {
+        let body = try { req.json<ConfigureHttpProviderBody>()? } catch { http.Answered { answer } => return answer }
+        try { configure_http_provider(master_key, workspace_id, caller.user_id, body.from_address, body.endpoint, body.token)? } catch { e => return error_response(e) }
+        return http.Response.no_content()
+    }
     if req.route_id() == ROUTE_CONFIGURE_PROVIDER {
         let body = try { req.json<ConfigureProviderBody>()? } catch { http.Answered { answer } => return answer }
         try { configure_postmark(master_key, workspace_id, caller.user_id, body.from_address, body.server_token)? } catch { e => return error_response(e) }

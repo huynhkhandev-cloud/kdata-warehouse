@@ -24,7 +24,7 @@ pub fn request_import(workspace_id: str, actor_id: str, source_id: str, dataset_
     let found = find_source(workspace_id.clone(), source_id.clone()) catch { _ => fail DataSourceError.Storage }
     let .Some(source) = found else { fail DataSourceError.NotFound }
     if source.kind != "http_json" || source.status != "active" { fail DataSourceError.InvalidKind }
-    if !endpoint_is_fetchable(source.endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
+    if !kernel.endpoint_is_fetchable(source.endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
     let id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
     let stored = insert_import(id, workspace_id, actor_id, source_id, dataset_id, idempotency_key) catch { _ => fail DataSourceError.Storage }
     let _ = outbox.enqueue_job(IMPORT_JOB_KIND, stored.clone(), stored.clone()) catch { _ => fail DataSourceError.Storage }
@@ -44,7 +44,7 @@ pub fn read_import(workspace_id: str, actor_id: str, import_id: str) -> ImportRe
 }
 
 fn fetch_rows(master_key: [u8], workspace_id: str, source: SourceRecord) -> Vec<warehouse.RowInput> needs { sql.Db, http.Client } fails { DataSourceError } {
-    if !endpoint_is_fetchable(source.endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
+    if !kernel.endpoint_is_fetchable(source.endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
     let sealed = find_sealed_secret(workspace_id.clone(), source.id.clone()) catch { _ => fail DataSourceError.Storage }
     let .Some(sealed_secret) = sealed else { fail DataSourceError.NotFound }
     let token = kernel.open_secret(master_key, "${workspace_id}|${source.id}", sealed_secret) catch { _ => fail DataSourceError.Internal }
