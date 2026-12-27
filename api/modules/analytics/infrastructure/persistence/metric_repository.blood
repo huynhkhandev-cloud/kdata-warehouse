@@ -48,3 +48,12 @@ pub fn compute_grouped(workspace_id: str, dataset_id: str, aggregation: str, col
     }
     sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
 }
+
+pub fn metric_is_on_a_dashboard(metric_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM analytics.dashboard_items WHERE metric_id = $metric_id)".scalar<bool>()?
+}
+
+pub fn delete_metric_row(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"DELETE FROM analytics.metrics WHERE workspace_id = $workspace_id AND id = $id".exec()?
+    changed == 1
+}

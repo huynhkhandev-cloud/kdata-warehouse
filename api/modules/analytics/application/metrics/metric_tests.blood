@@ -76,12 +76,17 @@ test "a dashboard shows computed metrics in order and refuses another workspace'
             assert empty == AnalyticsError.InvalidMetric
             let stranger = try { let _ = read_dashboard(ws, "nobody", dash.clone())?; AnalyticsError.Internal } catch { e => e }
             assert stranger == AnalyticsError.NotFound
+            let pinned = try { delete_metric(ws, owner, total.clone())?; AnalyticsError.Internal } catch { e => e }
+            assert pinned == AnalyticsError.DuplicateMetric
             delete_dashboard(ws, owner, dash.clone())?
             let gone = try { let _ = read_dashboard(ws, owner, dash.clone())?; AnalyticsError.Internal } catch { e => e }
             assert gone == AnalyticsError.NotFound
             let twice = try { delete_dashboard(ws, owner, dash)?; AnalyticsError.Internal } catch { e => e }
             assert twice == AnalyticsError.NotFound
-            assert compute_metric(ws, owner, total)? == "5.5"
+            assert compute_metric(ws, owner, total.clone())? == "5.5"
+            delete_metric(ws, owner, total.clone())?
+            let missing = try { let _ = compute_metric(ws, owner, total)?; AnalyticsError.Internal } catch { e => e }
+            assert missing == AnalyticsError.NotFound
         }
     }
 }

@@ -66,3 +66,15 @@ pub fn compute_metric_breakdown(workspace_id: str, actor_id: str, metric_id: str
     if group_index < 0 { fail AnalyticsError.InvalidMetric }
     compute_grouped(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index, group_index, metric.filter_index, metric.filter_value.clone()) catch { _ => fail AnalyticsError.Storage }
 }
+
+/// Deletes a metric. One still shown on a dashboard is refused (`DuplicateMetric` is reused as the
+/// conflict signal, mapped to 409), so a dashboard never silently loses a tile.
+pub fn delete_metric(workspace_id: str, actor_id: str, metric_id: str) -> () needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.EditContent)?
+    let found = find_metric(workspace_id.clone(), metric_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    let .Some(_) = found else { fail AnalyticsError.NotFound }
+    let used = metric_is_on_a_dashboard(metric_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    if used { fail AnalyticsError.DuplicateMetric }
+    let removed = delete_metric_row(workspace_id, metric_id) catch { _ => fail AnalyticsError.Storage }
+    if !removed { fail AnalyticsError.NotFound }
+}
