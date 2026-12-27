@@ -46,6 +46,10 @@ pub const ROUTE_LIST_DASHBOARDS: u32 = 1305u32
 pub const ROUTE_READ_DASHBOARD: u32 = 1306u32
 pub const ROUTE_DELETE_DASHBOARD: u32 = 1307u32
 pub const ROUTE_DELETE_METRIC: u32 = 1308u32
+pub const ROUTE_RENAME_METRIC: u32 = 1309u32
+
+@derive(std.Json)
+pub struct RenameMetricBody { pub name: str }
 
 pub fn register_analytics_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/metrics", ROUTE_DEFINE_METRIC)?
@@ -57,6 +61,7 @@ pub fn register_analytics_routes(mut b: http.RouterBuilder) fails { http.RouteCo
     b.add(.Get, "/v1/workspaces/{id}/dashboards/{dashboard}", ROUTE_READ_DASHBOARD)?
     b.add(.Delete, "/v1/workspaces/{id}/dashboards/{dashboard}", ROUTE_DELETE_DASHBOARD)?
     b.add(.Delete, "/v1/workspaces/{id}/metrics/{metric}", ROUTE_DELETE_METRIC)?
+    b.add(.Put, "/v1/workspaces/{id}/metrics/{metric}", ROUTE_RENAME_METRIC)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 1300u32 && route_id < 1400u32 }
@@ -119,6 +124,12 @@ pub fn handle_analytics_request(req: http.Request) -> http.Response needs { sql.
         ROUTE_DELETE_METRIC => {
             let .Some(metric_id) = req.param(1) else { return error_response(AnalyticsError.NotFound) }
             try { delete_metric(workspace_id, caller.user_id, metric_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_RENAME_METRIC => {
+            let .Some(metric_id) = req.param(1) else { return error_response(AnalyticsError.NotFound) }
+            let body = try { req.json<RenameMetricBody>()? } catch { http.Answered { answer } => return answer }
+            try { rename_metric(workspace_id, caller.user_id, metric_id, body.name)? } catch { e => return error_response(e) }
             http.Response.no_content()
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),

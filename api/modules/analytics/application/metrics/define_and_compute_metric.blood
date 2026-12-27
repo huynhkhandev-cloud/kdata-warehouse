@@ -78,3 +78,16 @@ pub fn delete_metric(workspace_id: str, actor_id: str, metric_id: str) -> () nee
     let removed = delete_metric_row(workspace_id, metric_id) catch { _ => fail AnalyticsError.Storage }
     if !removed { fail AnalyticsError.NotFound }
 }
+
+/// Renames a metric (1 to 120 characters after trimming). Editors and above. Dashboards refer to
+/// the metric by id, so they keep working; a name another metric holds returns DuplicateMetric.
+pub fn rename_metric(workspace_id: str, actor_id: str, metric_id: str, name: str) -> () needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.EditContent)?
+    let trimmed = name.trim()
+    if trimmed.len() == 0 || trimmed.len() > 120 { fail AnalyticsError.InvalidMetric }
+    let changed = try { rename_metric_row(workspace_id, metric_id, trimmed)? } catch {
+        sql.Error.UniqueViolation => fail AnalyticsError.DuplicateMetric,
+        _ => fail AnalyticsError.Storage,
+    }
+    if !changed { fail AnalyticsError.NotFound }
+}
