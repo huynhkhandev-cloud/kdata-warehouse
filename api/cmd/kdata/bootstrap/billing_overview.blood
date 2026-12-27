@@ -1,0 +1,71 @@
+namespace kdata;
+
+pub const ROUTE_LIST_PLANS: u32 = 1204u32
+pub const ROUTE_READ_SUBSCRIPTION: u32 = 1205u32
+
+@derive(std.Json)
+pub struct PlanDimensionLine { pub key: str, pub kind: str, pub enabled: bool, pub limit_value: i64, pub period_seconds: i64 }
+
+@derive(std.Json)
+pub struct PlanLine { pub plan_key: str, pub name: str, pub version: i64, pub dimensions: Vec<PlanDimensionLine> }
+
+@derive(std.Json)
+pub struct PlanListBody { pub plans: Vec<PlanLine> }
+
+@derive(std.Json)
+pub struct SubscriptionBody { pub plan_key: str, pub plan_name: str, pub version: i64, pub state: str, pub started_at: str, pub period_end: str }
+
+pub fn register_billing_overview_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/plans", ROUTE_LIST_PLANS)?
+    b.add(.Get, "/v1/workspaces/{id}/subscription", ROUTE_READ_SUBSCRIPTION)?
+}
+
+fn billing_not_found() -> http.Response { http.Response.error_json(404u16, "not_found", "route not found") }
+
+/// Groups the flat dimension rows into one entry per plan version. Rows arrive ordered by plan
+/// then version, so a change of either starts a new entry.
+pub fn group_plan_rows(rows: Vec<commercial.PlanDimensionRow>) -> Vec<PlanLine> {
+    let plans: Vec<PlanLine> = []
+    let current_key = ""
+    let current_version: i64 = -1
+    let current_name = ""
+    let dims: Vec<PlanDimensionLine> = []
+    for r in rows {
+        if (r.plan_key != current_key || r.version_number != current_version) && current_version >= 0 {
+            plans.push(PlanLine { plan_key: current_key.clone(), name: current_name.clone(), version: current_version, dimensions: dims.clone() })
+            dims = []
+        }
+        current_key = r.plan_key.clone()
+        current_name = r.plan_name.clone()
+        current_version = r.version_number
+        dims.push(PlanDimensionLine { key: r.dimension_key.clone(), kind: r.kind.clone(), enabled: r.enabled, limit_value: r.limit_value, period_seconds: r.period_seconds })
+    }
+    if current_version >= 0 { plans.push(PlanLine { plan_key: current_key.clone(), name: current_name.clone(), version: current_version, dimensions: dims.clone() }) }
+    plans
+}
+
+/// Published plans with their limits, for any signed-in user.
+pub fn handle_list_plans(req: http.Request) -> http.Response needs { sql.Db } {
+    let _ = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let rows = try { commercial.read_published_plan_dimensions()? } catch {
+        commercial.CommercialError.FreePlanMissing => return http.Response.error_json(503u16, "unavailable", "plans are unavailable"),
+        commercial.CommercialError.Storage => return http.Response.error_json(503u16, "unavailable", "plans are unavailable"),
+        commercial.CommercialError.Internal => return http.Response.error_json(503u16, "unavailable", "plans are unavailable"),
+    }
+    http.Response.json(200u16, PlanListBody { plans: group_plan_rows(rows) })
+}
+
+/// The workspace's current subscription. Any member may read it; a non-member gets 404.
+pub fn handle_read_subscription(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return billing_not_found() }
+    let role = workspaces.find_member_role_any_status(workspace_id.clone(), caller.user_id.clone()) ?? .None
+    let .Some(_) = role else { return billing_not_found() }
+    let found = try { commercial.read_subscription_view(workspace_id)? } catch {
+        commercial.CommercialError.FreePlanMissing => return http.Response.error_json(503u16, "unavailable", "subscription is unavailable"),
+        commercial.CommercialError.Storage => return http.Response.error_json(503u16, "unavailable", "subscription is unavailable"),
+        commercial.CommercialError.Internal => return http.Response.error_json(503u16, "unavailable", "subscription is unavailable"),
+    }
+    let .Some(s) = found else { return billing_not_found() }
+    http.Response.json(200u16, SubscriptionBody { plan_key: s.plan_key.clone(), plan_name: s.plan_name.clone(), version: s.version_number, state: s.state.clone(), started_at: s.started_at.clone(), period_end: s.period_end.clone() })
+}

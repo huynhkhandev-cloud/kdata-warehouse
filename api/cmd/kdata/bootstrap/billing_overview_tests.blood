@@ -1,0 +1,37 @@
+namespace kdata;
+
+fn dim_row(plan: str, version: i64, key: str) -> commercial.PlanDimensionRow {
+    commercial.PlanDimensionRow { plan_key: plan.clone(), plan_name: plan.clone(), version_number: version, dimension_key: key.clone(), kind: "limit", enabled: true, limit_value: 5, period_seconds: 0 }
+}
+
+test "dimension rows are grouped per plan version in order" {
+    let rows: Vec<commercial.PlanDimensionRow> = [dim_row("free", 1, "a"), dim_row("free", 1, "b"), dim_row("pro", 1, "a"), dim_row("pro", 2, "a")]
+    let plans = group_plan_rows(rows)
+    assert plans.len() == 3
+    assert plans[0].plan_key == "free" && plans[0].dimensions.len() == 2
+    assert plans[1].plan_key == "pro" && plans[1].version == 1 && plans[1].dimensions.len() == 1
+    assert plans[2].plan_key == "pro" && plans[2].version == 2
+    let none: Vec<commercial.PlanDimensionRow> = []
+    assert group_plan_rows(none).len() == 0
+}
+
+test "a new workspace reads its free subscription and published plans list free and pro" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Sub", "sub-${tag}")?
+            let .Some(view) = commercial.find_subscription_view(ws.clone())? else { fail commercial.CommercialError.FreePlanMissing }
+            assert view.plan_key == "free" && view.state == "active" && view.period_end == ""
+            let plans = group_plan_rows(commercial.list_published_plan_dimensions()?)
+            let has_free = false
+            let has_pro = false
+            for p in plans {
+                if p.plan_key == "free" { has_free = true }
+                if p.plan_key == "pro" { has_pro = true }
+            }
+            assert has_free && has_pro
+        }
+    }
+}

@@ -1,0 +1,11 @@
+namespace commercial;
+
+/// The workspace's subscription for display. Callers check membership first.
+pub fn read_subscription_view(workspace_id: str) -> Option<SubscriptionView> needs { sql.Db } fails { CommercialError } {
+    find_subscription_view(workspace_id) catch { _ => fail CommercialError.Storage }
+}
+
+/// Published plan dimensions, flat and ordered by plan, version and key.
+pub fn read_published_plan_dimensions() -> Vec<PlanDimensionRow> needs { sql.Db } fails { CommercialError } {
+    list_published_plan_dimensions() catch { _ => fail CommercialError.Storage }
+}

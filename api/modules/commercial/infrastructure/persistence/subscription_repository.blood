@@ -58,3 +58,19 @@ pub fn clear_period(workspace_id: str) -> () needs { sql.Db } fails { sql.Error 
 pub fn find_period_end_passed(workspace_id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT COALESCE(period_end < now(), false) FROM commercial.subscriptions WHERE workspace_id = $workspace_id".scalar<bool>()?
 }
+
+@derive(sql.Row)
+pub struct SubscriptionView { pub plan_key: str, pub plan_name: str, pub version_number: i64, pub state: str, pub started_at: str, pub period_end: str }
+
+/// The workspace's subscription for display; `period_end` is empty when no paid period is running.
+pub fn find_subscription_view(workspace_id: str) -> Option<SubscriptionView> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.plan_key AS plan_key, p.name AS plan_name, v.version_number::bigint AS version_number, s.state AS state, to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, COALESCE(to_char(s.period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '') AS period_end FROM commercial.subscriptions s JOIN commercial.plan_versions v ON v.id = s.plan_version_id JOIN commercial.plans p ON p.id = v.plan_id WHERE s.workspace_id = $workspace_id".query_opt<SubscriptionView>()?
+}
+
+@derive(sql.Row)
+pub struct PlanDimensionRow { pub plan_key: str, pub plan_name: str, pub version_number: i64, pub dimension_key: str, pub kind: str, pub enabled: bool, pub limit_value: i64, pub period_seconds: i64 }
+
+/// Every dimension of every published plan version; a missing limit or period reads as -1 and 0.
+pub fn list_published_plan_dimensions() -> Vec<PlanDimensionRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.plan_key AS plan_key, p.name AS plan_name, v.version_number::bigint AS version_number, d.dimension_key AS dimension_key, d.kind AS kind, d.enabled AS enabled, COALESCE(d.limit_value, -1)::bigint AS limit_value, COALESCE(d.period_seconds, 0)::bigint AS period_seconds FROM commercial.plans p JOIN commercial.plan_versions v ON v.plan_id = p.id JOIN commercial.plan_dimensions d ON d.plan_version_id = v.id WHERE v.status = 'published' ORDER BY p.plan_key, v.version_number, d.dimension_key".query_as<PlanDimensionRow>()?
+}
