@@ -28,3 +28,9 @@ pub fn list_workspaces_for_user(user_id: str) -> Vec<WorkspaceRecord> needs { sq
 pub fn soft_delete_workspace(id: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE workspaces.workspaces SET status = 'soft_deleted', deleted_at = now() WHERE id = $id".exec()?
 }
+
+/// Changes status for suspension and reactivation; refuses to touch soft-deleted workspaces.
+pub fn set_workspace_status(id: str, status: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE workspaces.workspaces SET status = $status WHERE id = $id AND status <> 'soft_deleted'".exec()?
+    changed == 1
+}

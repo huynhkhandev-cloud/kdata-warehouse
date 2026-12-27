@@ -1,0 +1,15 @@
+namespace platform_admin;
+
+@derive(Copy, Eq, Show)
+pub enum AdminError { NotOperator, UnknownLimit, InvalidValue, NotFound, Storage, Internal }
+
+pub fn admin_http_status(e: AdminError) -> u16 {
+    match e {
+        AdminError.NotOperator => 403u16,
+        AdminError.UnknownLimit => 404u16,
+        AdminError.InvalidValue => 422u16,
+        AdminError.NotFound => 404u16,
+        AdminError.Storage => 503u16,
+        AdminError.Internal => 500u16,
+    }
+}

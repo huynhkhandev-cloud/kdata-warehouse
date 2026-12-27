@@ -1,0 +1,35 @@
+namespace platform_admin;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "only operators change limits or suspend workspaces, and every action is audited" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let operator = "op-${tag}"
+            let user = "user-${tag}"
+            insert_operator(operator.clone(), "test")?
+
+            let denied = try { set_user_limit_override(user.clone(), user.clone(), "user.workspaces.owned.max", 9, "self")?; AdminError.Internal } catch { e => e }
+            assert denied == AdminError.NotOperator
+
+            set_user_limit_override(operator.clone(), user.clone(), "user.workspaces.owned.max", 9, "enterprise pilot")?
+            assert commercial.resolve_owned_workspace_limit(user.clone())? == 9
+            let unknown = try { set_platform_limit(operator.clone(), "no.such.limit", 1)?; AdminError.Internal } catch { e => e }
+            assert unknown == AdminError.UnknownLimit
+            let blank = try { set_user_limit_override(operator.clone(), user.clone(), "user.workspaces.owned.max", 9, "  ")?; AdminError.Internal } catch { e => e }
+            assert blank == AdminError.InvalidValue
+
+            let ws = workspaces.create_workspace(user.clone(), "Admin", "admin-${tag}")?
+            suspend_workspace(operator.clone(), ws.clone(), "abuse report")?
+            let found = workspaces.find_workspace_by_id(ws.clone())?
+            let .Some(record) = found else { fail AdminError.Internal }
+            assert record.status == "suspended"
+            reactivate_workspace(operator.clone(), ws.clone())?
+            let missing = try { suspend_workspace(operator.clone(), "no-such-workspace", "x")?; AdminError.Internal } catch { e => e }
+            assert missing == AdminError.NotFound
+            assert audit.list_workspace_events(ws.clone(), 10)?.len() >= 3
+        }
+    }
+}

@@ -7,3 +7,15 @@ pub fn find_platform_limit(limit_key: str) -> Option<i64> needs { sql.Db } fails
 pub fn find_user_limit_override(user_id: str, limit_key: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     sql"SELECT value FROM commercial.user_limit_overrides WHERE user_id = $user_id AND limit_key = $limit_key".scalar_opt<i64>()?
 }
+
+pub fn upsert_platform_limit(limit_key: str, value: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO commercial.platform_limits (limit_key, value) VALUES ($limit_key, $value) ON CONFLICT (limit_key) DO UPDATE SET value = EXCLUDED.value".exec()?
+}
+
+pub fn upsert_user_limit_override(user_id: str, limit_key: str, value: i64, reason: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO commercial.user_limit_overrides (user_id, limit_key, value, reason) VALUES ($user_id, $limit_key, $value, $reason) ON CONFLICT (user_id, limit_key) DO UPDATE SET value = EXCLUDED.value, reason = EXCLUDED.reason".exec()?
+}
+
+pub fn limit_key_exists(limit_key: str) -> bool needs { sql.Db } fails { sql.Error } {
+    find_platform_limit(limit_key)?.is_some()
+}

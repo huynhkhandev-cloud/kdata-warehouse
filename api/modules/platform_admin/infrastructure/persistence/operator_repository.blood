@@ -1,0 +1,11 @@
+namespace platform_admin;
+
+pub fn is_operator(user_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT count(*) FROM platform_admin.operators WHERE user_id = $user_id".scalar<i64>()?
+    n == 1
+}
+
+/// Bootstrap path used by the `kdata grant-operator` command; there is deliberately no HTTP route.
+pub fn insert_operator(user_id: str, granted_by: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO platform_admin.operators (user_id, granted_by) VALUES ($user_id, $granted_by) ON CONFLICT DO NOTHING".exec()?
+}

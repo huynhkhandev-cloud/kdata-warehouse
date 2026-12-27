@@ -1,0 +1,44 @@
+namespace platform_admin;
+
+fn require_operator(actor_id: str) -> () needs { sql.Db } fails { AdminError } {
+    let ok = is_operator(actor_id) catch { _ => fail AdminError.Storage }
+    if !ok { fail AdminError.NotOperator }
+}
+
+fn record(actor_id: str, workspace: str, action: str, target: str, detail: str) -> () needs { sql.Db, std.sys.Random } fails { AdminError } {
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace.clone(), action: action.clone(), target: target.clone(), detail: detail.clone() }) catch { _ => fail AdminError.Storage }
+}
+
+/// Changes a platform-wide limit (for example the owned-workspace cap). No deployment needed.
+pub fn set_platform_limit(actor_id: str, limit_key: str, value: i64) -> () needs { sql.Db, std.sys.Random } fails { AdminError } {
+    require_operator(actor_id.clone())?
+    if value < 0 { fail AdminError.InvalidValue }
+    let known = commercial.limit_key_exists(limit_key.clone()) catch { _ => fail AdminError.Storage }
+    if !known { fail AdminError.UnknownLimit }
+    commercial.upsert_platform_limit(limit_key.clone(), value) catch { _ => fail AdminError.Storage }
+    record(actor_id, "platform", "limit.set", limit_key, "${value}")?
+}
+
+/// Grants one user a different limit with a recorded reason.
+pub fn set_user_limit_override(actor_id: str, user_id: str, limit_key: str, value: i64, reason: str) -> () needs { sql.Db, std.sys.Random } fails { AdminError } {
+    require_operator(actor_id.clone())?
+    if value < 0 || reason.trim().len() == 0 { fail AdminError.InvalidValue }
+    let known = commercial.limit_key_exists(limit_key.clone()) catch { _ => fail AdminError.Storage }
+    if !known { fail AdminError.UnknownLimit }
+    commercial.upsert_user_limit_override(user_id.clone(), limit_key.clone(), value, reason.clone()) catch { _ => fail AdminError.Storage }
+    record(actor_id, "platform", "limit.override", user_id, "${limit_key}=${value}: ${reason}")?
+}
+
+pub fn suspend_workspace(actor_id: str, workspace_id: str, reason: str) -> () needs { sql.Db, std.sys.Random } fails { AdminError } {
+    require_operator(actor_id.clone())?
+    let changed = workspaces.set_workspace_status(workspace_id.clone(), "suspended") catch { _ => fail AdminError.Storage }
+    if !changed { fail AdminError.NotFound }
+    record(actor_id, workspace_id.clone(), "workspace.suspend", workspace_id, reason)?
+}
+
+pub fn reactivate_workspace(actor_id: str, workspace_id: str) -> () needs { sql.Db, std.sys.Random } fails { AdminError } {
+    require_operator(actor_id.clone())?
+    let changed = workspaces.set_workspace_status(workspace_id.clone(), "active") catch { _ => fail AdminError.Storage }
+    if !changed { fail AdminError.NotFound }
+    record(actor_id, workspace_id.clone(), "workspace.reactivate", workspace_id, "reactivated")?
+}
