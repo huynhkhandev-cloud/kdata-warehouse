@@ -1,0 +1,19 @@
+namespace pipelines;
+
+@derive(sql.Row)
+pub struct DueSchedule { pub pipeline_id: str, pub workspace_id: str, pub set_by: str, pub interval_seconds: i64, pub slot: i64 }
+
+pub fn upsert_schedule(pipeline_id: str, workspace_id: str, set_by: str, interval_seconds: i64, enabled: bool) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO pipelines.schedules (pipeline_id, workspace_id, set_by, interval_seconds, next_run_at, enabled) VALUES ($pipeline_id, $workspace_id, $set_by, $interval_seconds, now() + make_interval(secs => $interval_seconds::double precision), $enabled) ON CONFLICT (pipeline_id) DO UPDATE SET set_by = EXCLUDED.set_by, interval_seconds = EXCLUDED.interval_seconds, next_run_at = EXCLUDED.next_run_at, enabled = EXCLUDED.enabled".exec()?
+}
+
+/// Enabled schedules whose time has come. `slot` is the planned time in epoch seconds and makes
+/// the run's idempotency key, so a retry after a crash can never start the same slot twice.
+pub fn list_due_schedules() -> Vec<DueSchedule> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT pipeline_id, workspace_id, set_by, interval_seconds, extract(epoch FROM next_run_at)::bigint AS slot FROM pipelines.schedules WHERE enabled AND next_run_at <= now() ORDER BY next_run_at LIMIT 100".query_as<DueSchedule>()?
+}
+
+/// Moves to one interval from now, so a long outage produces one run, not a burst of catch-ups.
+pub fn advance_schedule(pipeline_id: str, slot: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pipelines.schedules SET next_run_at = now() + make_interval(secs => interval_seconds::double precision) WHERE pipeline_id = $pipeline_id AND extract(epoch FROM next_run_at)::bigint = $slot".exec()?
+}

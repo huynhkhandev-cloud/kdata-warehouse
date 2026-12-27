@@ -1,0 +1,18 @@
+namespace pipelines;
+
+const MIGRATION_SCHEDULES: str = r#"
+CREATE TABLE pipelines.schedules (
+    pipeline_id      text PRIMARY KEY,
+    workspace_id     text NOT NULL,
+    set_by           text NOT NULL,
+    interval_seconds bigint NOT NULL CHECK (interval_seconds >= 300 AND interval_seconds <= 31536000),
+    next_run_at      timestamptz NOT NULL,
+    enabled          boolean NOT NULL DEFAULT true
+);
+CREATE INDEX schedules_due_idx ON pipelines.schedules (next_run_at) WHERE enabled;
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn schedule_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122731, name: "pipelines_create_schedules", up: MIGRATION_SCHEDULES.clone() }]
+}

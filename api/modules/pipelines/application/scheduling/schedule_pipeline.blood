@@ -1,0 +1,44 @@
+namespace pipelines;
+
+pub const MIN_SCHEDULE_INTERVAL_SECONDS: i64 = 300
+
+/// Sets or disables a pipeline's repeating schedule. The first run is one interval from now.
+/// Scheduled runs use the quota and the permissions of the member who set the schedule.
+pub fn set_pipeline_schedule(workspace_id: str, actor_id: str, pipeline_id: str, interval_seconds: i64, enabled: bool) -> () needs { sql.Db, std.sys.Random } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    if interval_seconds < MIN_SCHEDULE_INTERVAL_SECONDS || interval_seconds > 31536000 { fail PipelineError.InvalidName }
+    let found = find_pipeline(workspace_id.clone(), pipeline_id.clone()) catch { _ => fail PipelineError.Storage }
+    let .Some(_) = found else { fail PipelineError.NotFound }
+    upsert_schedule(pipeline_id.clone(), workspace_id.clone(), actor_id.clone(), interval_seconds, enabled) catch { _ => fail PipelineError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "pipeline.schedule.set", target: pipeline_id.clone(), detail: "interval=${interval_seconds}s enabled=${enabled}" }) catch { _ => fail PipelineError.Storage }
+}
+
+/// Starts a run for every schedule that is due and moves each one forward. Returns the number of
+/// runs started. A quota denial skips that slot (the schedule still advances); a storage failure
+/// leaves the schedule due so the next pass retries it with the same key.
+pub fn enqueue_due_runs() -> u64 needs { sql.Db, std.sys.Random } {
+    let due = list_due_schedules() ?? []
+    let started: u64 = 0
+    for s in due {
+        let key = "sched:${s.pipeline_id}:${s.slot}"
+        let advance = try {
+            let _ = start_pipeline_run(s.workspace_id.clone(), s.set_by.clone(), s.pipeline_id.clone(), key)?
+            started = started + 1
+            true
+        } catch {
+            PipelineError.QuotaDenied => true,
+            PipelineError.NotFound => true,
+            PipelineError.Forbidden => true,
+            PipelineError.Storage => false,
+            PipelineError.Internal => false,
+            PipelineError.InvalidTransition => true,
+            PipelineError.InvalidName => true,
+        }
+        if advance { let _ = advance_schedule(s.pipeline_id.clone(), s.slot) ?? () }
+    }
+    started
+}

@@ -1,0 +1,54 @@
+namespace pipelines;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+fn run_count(pipeline_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM pipelines.runs WHERE pipeline_id = $pipeline_id".scalar<i64>()?
+}
+
+test "a due schedule starts one run, moves forward, and cannot double-start a slot" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Sch", "sch-${tag}")?
+            let pipeline = create_pipeline(ws.clone(), owner.clone(), "nightly", "internal")?
+
+            set_pipeline_schedule(ws.clone(), owner.clone(), pipeline.clone(), 600, true)?
+            assert run_count(pipeline.clone())? == 0
+            // Not due yet: nothing starts.
+            let early = enqueue_due_runs()
+            assert early == 0
+
+            let _ = sql"UPDATE pipelines.schedules SET next_run_at = now() - interval '1 minute' WHERE pipeline_id = $pipeline".exec()?
+            let slot = sql"SELECT extract(epoch FROM next_run_at)::bigint FROM pipelines.schedules WHERE pipeline_id = $pipeline".scalar<i64>()?
+            let first = enqueue_due_runs()
+            assert first >= 1
+            assert run_count(pipeline.clone())? == 1
+            // The schedule moved on, so the same pass finds nothing due.
+            assert sql"SELECT next_run_at > now() FROM pipelines.schedules WHERE pipeline_id = $pipeline".scalar<bool>()?
+
+            // Replaying the same slot (as after a crash before advancing) returns the same run.
+            let again = start_pipeline_run(ws.clone(), owner.clone(), pipeline.clone(), "sched:${pipeline}:${slot}")?
+            assert run_count(pipeline.clone())? == 1
+            let _ = again
+        }
+    }
+}
+
+test "schedules need edit rights and a sane interval" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Sch", "scq-${tag}")?
+            let pipeline = create_pipeline(ws.clone(), owner.clone(), "p", "internal")?
+            let too_fast = try { set_pipeline_schedule(ws.clone(), owner.clone(), pipeline.clone(), 10, true)?; PipelineError.Internal } catch { e => e }
+            assert too_fast == PipelineError.InvalidName
+            let outsider = try { set_pipeline_schedule(ws.clone(), "nobody", pipeline.clone(), 600, true)?; PipelineError.Internal } catch { e => e }
+            assert outsider == PipelineError.NotFound
+        }
+    }
+}

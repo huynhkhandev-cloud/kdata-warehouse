@@ -7,17 +7,22 @@ pub struct CreatePipelineBody { pub name: str, pub source_id: str }
 pub struct CopyStepBody { pub source_dataset_id: str, pub target_dataset_id: str }
 
 @derive(std.Json)
+pub struct ScheduleBody { pub interval_seconds: i64, pub enabled: bool }
+
+@derive(std.Json)
 pub struct IdBody { pub id: str }
 
 /// Route ids 600-699 belong to pipelines.
 pub const ROUTE_CREATE_PIPELINE: u32 = 600u32
 pub const ROUTE_START_RUN: u32 = 601u32
 pub const ROUTE_SET_COPY_STEP: u32 = 602u32
+pub const ROUTE_SET_SCHEDULE: u32 = 603u32
 
 pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/pipelines", ROUTE_CREATE_PIPELINE)?
     b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_START_RUN)?
     b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/copy-step", ROUTE_SET_COPY_STEP)?
+    b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/schedule", ROUTE_SET_SCHEDULE)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 600u32 && route_id < 700u32 }
@@ -46,6 +51,12 @@ pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.D
             let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
             let body = try { req.json<CopyStepBody>()? } catch { http.Answered { answer } => return answer }
             try { set_copy_step(workspace_id, caller.user_id, pipeline_id, body.source_dataset_id, body.target_dataset_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_SET_SCHEDULE => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let body = try { req.json<ScheduleBody>()? } catch { http.Answered { answer } => return answer }
+            try { set_pipeline_schedule(workspace_id, caller.user_id, pipeline_id, body.interval_seconds, body.enabled)? } catch { e => return error_response(e) }
             http.Response.no_content()
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
