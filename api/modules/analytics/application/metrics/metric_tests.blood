@@ -14,12 +14,19 @@ test "metrics are computed over loaded rows and refuse invalid definitions" {
             let rows: Vec<warehouse.RowInput> = [warehouse.RowInput { cells: ["a", "10.50"] }, warehouse.RowInput { cells: ["b", "4"] }, warehouse.RowInput { cells: ["c", ""] }]
             let _ = warehouse.load_rows(ws, owner, ds, rows)?
 
-            let count = define_metric(ws, owner, "orders", ds, "count", "")?
-            let total = define_metric(ws, owner, "revenue", ds, "sum", "amount")?
-            let biggest = define_metric(ws, owner, "largest", ds, "max", "amount")?
+            let count = define_metric(ws, owner, "orders", ds, "count", "", "", "")?
+            let total = define_metric(ws, owner, "revenue", ds, "sum", "amount", "", "")?
+            let biggest = define_metric(ws, owner, "largest", ds, "max", "amount", "", "")?
             assert compute_metric(ws, owner, count)? == "3"
             assert compute_metric(ws, owner, total)? == "14.50"
             assert compute_metric(ws, owner, biggest)? == "10.50"
+
+            let only_a = define_metric(ws, owner, "revenue of a", ds, "sum", "amount", "item", "a")?
+            assert compute_metric(ws, owner, only_a)? == "10.50"
+            let count_b = define_metric(ws, owner, "orders of b", ds, "count", "", "item", "b")?
+            assert compute_metric(ws, owner, count_b)? == "1"
+            let bad_filter = try { let _ = define_metric(ws, owner, "bad filter", ds, "count", "", "amount", "4")?; AnalyticsError.Internal } catch { e => e }
+            assert bad_filter == AnalyticsError.InvalidMetric
 
             let by_item = compute_metric_breakdown(ws, owner, total, "item")?
             assert by_item.len() == 3
@@ -28,9 +35,9 @@ test "metrics are computed over loaded rows and refuse invalid definitions" {
             let bad_group = try { let _ = compute_metric_breakdown(ws, owner, total, "amount")?; AnalyticsError.Internal } catch { e => e }
             assert bad_group == AnalyticsError.InvalidMetric
 
-            let text_col = try { let _ = define_metric(ws, owner, "bad", ds, "sum", "item")?; AnalyticsError.Internal } catch { e => e }
+            let text_col = try { let _ = define_metric(ws, owner, "bad", ds, "sum", "item", "", "")?; AnalyticsError.Internal } catch { e => e }
             assert text_col == AnalyticsError.InvalidMetric
-            let dup = try { let _ = define_metric(ws, owner, "orders", ds, "count", "")?; AnalyticsError.Internal } catch { e => e }
+            let dup = try { let _ = define_metric(ws, owner, "orders", ds, "count", "", "", "")?; AnalyticsError.Internal } catch { e => e }
             assert dup == AnalyticsError.DuplicateMetric
             let stranger = try { let _ = compute_metric(ws, "stranger", count.clone())?; AnalyticsError.Internal } catch { e => e }
             assert stranger == AnalyticsError.NotFound

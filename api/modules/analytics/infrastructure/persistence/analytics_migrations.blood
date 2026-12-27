@@ -17,3 +17,12 @@ CREATE UNIQUE INDEX metrics_workspace_name_key ON analytics.metrics (workspace_i
 pub fn analytics_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026122725, name: "analytics_create_metrics", up: MIGRATION_METRICS.clone() }]
 }
+
+const MIGRATION_FILTER: str = r#"
+ALTER TABLE analytics.metrics ADD COLUMN filter_index integer, ADD COLUMN filter_value text NOT NULL DEFAULT '';
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn analytics_filter_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122732, name: "analytics_add_metric_filter", up: MIGRATION_FILTER.clone() }]
+}

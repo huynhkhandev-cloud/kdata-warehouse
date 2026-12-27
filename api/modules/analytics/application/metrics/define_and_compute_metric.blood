@@ -10,7 +10,7 @@ fn authorize(workspace_id: str, actor_id: str, permission: workspaces.WorkspaceP
 
 /// Defines a metric. Non-count metrics must name a numeric column of the dataset; the column is
 /// stored by position, resolved once here from the catalog.
-pub fn define_metric(workspace_id: str, actor_id: str, name: str, dataset_id: str, aggregation_text: str, column_name: str) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
+pub fn define_metric(workspace_id: str, actor_id: str, name: str, dataset_id: str, aggregation_text: str, column_name: str, filter_column: str, filter_value: str) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
     authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
     let trimmed = name.trim()
     if trimmed.len() == 0 || trimmed.len() > 120 { fail AnalyticsError.InvalidMetric }
@@ -24,8 +24,15 @@ pub fn define_metric(workspace_id: str, actor_id: str, name: str, dataset_id: st
         }
         if index < 0 { fail AnalyticsError.InvalidMetric }
     }
+    let filter_index: i64 = -1
+    if filter_column.trim().len() > 0 {
+        for i in 0..columns.len() {
+            if columns[i].name == filter_column && columns[i].type == "text" { filter_index = i.to_i64() }
+        }
+        if filter_index < 0 || filter_value.len() > 200 { fail AnalyticsError.InvalidMetric }
+    }
     let id = kernel.new_identifier() catch { _ => fail AnalyticsError.Internal }
-    insert_metric(id.clone(), workspace_id.clone(), trimmed.clone(), dataset_id, aggregation_name(aggregation), index) catch {
+    insert_metric(id.clone(), workspace_id.clone(), trimmed.clone(), dataset_id, aggregation_name(aggregation), index, filter_index, filter_value.clone()) catch {
         sql.Error.UniqueViolation => fail AnalyticsError.DuplicateMetric,
         _ => fail AnalyticsError.Storage,
     }
@@ -43,7 +50,7 @@ pub fn compute_metric(workspace_id: str, actor_id: str, metric_id: str) -> str n
     authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace)?
     let found = find_metric(workspace_id.clone(), metric_id) catch { _ => fail AnalyticsError.Storage }
     let .Some(metric) = found else { fail AnalyticsError.NotFound }
-    compute_aggregate(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index) catch { _ => fail AnalyticsError.Storage }
+    compute_aggregate(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index, metric.filter_index, metric.filter_value.clone()) catch { _ => fail AnalyticsError.Storage }
 }
 
 /// Breaks a metric down by the values of another text column of the same dataset.
@@ -57,5 +64,5 @@ pub fn compute_metric_breakdown(workspace_id: str, actor_id: str, metric_id: str
         if columns[i].name == group_column && columns[i].type == "text" { group_index = i.to_i64() }
     }
     if group_index < 0 { fail AnalyticsError.InvalidMetric }
-    compute_grouped(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index, group_index) catch { _ => fail AnalyticsError.Storage }
+    compute_grouped(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index, group_index, metric.filter_index, metric.filter_value.clone()) catch { _ => fail AnalyticsError.Storage }
 }

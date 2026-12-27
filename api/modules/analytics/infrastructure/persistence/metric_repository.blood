@@ -1,34 +1,34 @@
 namespace analytics;
 
 @derive(sql.Row)
-pub struct MetricRecord { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str, pub column_index: i64 }
+pub struct MetricRecord { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str, pub column_index: i64, pub filter_index: i64, pub filter_value: str }
 
 /// `column_index` is -1 for count metrics, stored as NULL.
-pub fn insert_metric(id: str, workspace_id: str, name: str, dataset_id: str, aggregation: str, column_index: i64) -> () needs { sql.Db } fails { sql.Error } {
-    let _ = sql"INSERT INTO analytics.metrics (id, workspace_id, name, dataset_id, aggregation, column_index) VALUES ($id, $workspace_id, $name, $dataset_id, $aggregation, CASE WHEN $column_index < 0 THEN NULL ELSE $column_index::int END)".exec()?
+pub fn insert_metric(id: str, workspace_id: str, name: str, dataset_id: str, aggregation: str, column_index: i64, filter_index: i64, filter_value: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO analytics.metrics (id, workspace_id, name, dataset_id, aggregation, column_index, filter_index, filter_value) VALUES ($id, $workspace_id, $name, $dataset_id, $aggregation, CASE WHEN $column_index < 0 THEN NULL ELSE $column_index::int END, CASE WHEN $filter_index < 0 THEN NULL ELSE $filter_index::int END, $filter_value)".exec()?
 }
 
 pub fn list_metrics(workspace_id: str) -> Vec<MetricRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, name, dataset_id, aggregation, COALESCE(column_index, -1)::bigint AS column_index FROM analytics.metrics WHERE workspace_id = $workspace_id ORDER BY name".query_as<MetricRecord>()?
+    sql"SELECT id, name, dataset_id, aggregation, COALESCE(column_index, -1)::bigint AS column_index, COALESCE(filter_index, -1)::bigint AS filter_index, filter_value FROM analytics.metrics WHERE workspace_id = $workspace_id ORDER BY name".query_as<MetricRecord>()?
 }
 
 pub fn find_metric(workspace_id: str, id: str) -> Option<MetricRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, name, dataset_id, aggregation, COALESCE(column_index, -1)::bigint AS column_index FROM analytics.metrics WHERE workspace_id = $workspace_id AND id = $id".query_opt<MetricRecord>()?
+    sql"SELECT id, name, dataset_id, aggregation, COALESCE(column_index, -1)::bigint AS column_index, COALESCE(filter_index, -1)::bigint AS filter_index, filter_value FROM analytics.metrics WHERE workspace_id = $workspace_id AND id = $id".query_opt<MetricRecord>()?
 }
 
 /// Aggregation runs in the database over the stored cells. The aggregation keyword is chosen
 /// from a closed set in code (never from user text), and the column position is a bound value.
-pub fn compute_aggregate(workspace_id: str, dataset_id: str, aggregation: str, column_index: i64) -> str needs { sql.Db } fails { sql.Error } {
+pub fn compute_aggregate(workspace_id: str, dataset_id: str, aggregation: str, column_index: i64, filter_index: i64, filter_value: str) -> str needs { sql.Db } fails { sql.Error } {
     if aggregation == "count" {
-        return sql"SELECT count(*)::text FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+        return sql"SELECT count(*)::text FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value)".scalar<str>()?
     }
     if aggregation == "sum" {
-        return sql"SELECT COALESCE(sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 0)::text FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+        return sql"SELECT COALESCE(sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 0)::text FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value)".scalar<str>()?
     }
     if aggregation == "min" {
-        return sql"SELECT COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+        return sql"SELECT COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value)".scalar<str>()?
     }
-    sql"SELECT COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+    sql"SELECT COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value)".scalar<str>()?
 }
 
 @derive(sql.Row)
@@ -36,15 +36,15 @@ pub struct GroupedValue { pub group_key: str, pub value: str }
 
 /// The same aggregation split by the text of another column, largest groups first and capped.
 /// Aggregation keyword and column positions are never taken from user text.
-pub fn compute_grouped(workspace_id: str, dataset_id: str, aggregation: str, column_index: i64, group_index: i64) -> Vec<GroupedValue> needs { sql.Db } fails { sql.Error } {
+pub fn compute_grouped(workspace_id: str, dataset_id: str, aggregation: str, column_index: i64, group_index: i64, filter_index: i64, filter_value: str) -> Vec<GroupedValue> needs { sql.Db } fails { sql.Error } {
     if aggregation == "count" {
-        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, count(*)::text AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 100".query_as<GroupedValue>()?
+        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, count(*)::text AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 100".query_as<GroupedValue>()?
     }
     if aggregation == "sum" {
-        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 0)::text AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric) DESC NULLS LAST, 1 LIMIT 100".query_as<GroupedValue>()?
+        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 0)::text AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric) DESC NULLS LAST, 1 LIMIT 100".query_as<GroupedValue>()?
     }
     if aggregation == "min" {
-        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
+        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
     }
-    sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
+    sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
 }

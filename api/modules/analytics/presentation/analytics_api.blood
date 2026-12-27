@@ -1,7 +1,7 @@
 namespace analytics;
 
 @derive(std.Json)
-pub struct DefineMetricBody { pub name: str, pub dataset_id: str, pub aggregation: str, pub column: str }
+pub struct DefineMetricBody { pub name: str, pub dataset_id: str, pub aggregation: str, pub column: str, pub filter_column: str, pub filter_value: str }
 
 @derive(std.Json)
 pub struct MetricBody { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str }
@@ -46,7 +46,7 @@ pub fn handle_analytics_request(req: http.Request) -> http.Response needs { sql.
     match req.route_id() {
         ROUTE_DEFINE_METRIC => {
             let body = try { req.json<DefineMetricBody>()? } catch { http.Answered { answer } => return answer }
-            let id = try { define_metric(workspace_id, caller.user_id, body.name, body.dataset_id, body.aggregation, body.column)? } catch { e => return error_response(e) }
+            let id = try { define_metric(workspace_id, caller.user_id, body.name, body.dataset_id, body.aggregation, body.column, body.filter_column, body.filter_value)? } catch { e => return error_response(e) }
             http.Response.json(201u16, MetricCreatedBody { id: id })
         },
         ROUTE_LIST_METRICS => {
