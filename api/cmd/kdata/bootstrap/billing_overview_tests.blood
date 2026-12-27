@@ -75,3 +75,14 @@ test "an entitlement decision follows the switch, the bucket balance and unknown
     assert !decide_entitlement(rows, full, "bk").allowed
 }
 
+test "an explanation names the plan and why a dimension is allowed or denied" {
+    let ok = EntitlementCheckResult { key: "a", known: true, allowed: true, kind: "switch", limit_value: -1, remaining: -1 }
+    assert explain_decision(ok, "pro") == "The pro plan grants a."
+    let off = EntitlementCheckResult { key: "a", known: true, allowed: false, kind: "switch", limit_value: -1, remaining: -1 }
+    assert explain_decision(off, "free") == "The free plan does not include a; upgrading the plan may enable it."
+    let spent = EntitlementCheckResult { key: "b", known: true, allowed: false, kind: "bucket", limit_value: 100, remaining: 0 }
+    assert explain_decision(spent, "free") == "The b allowance of the free plan is used up for the current period."
+    let unknown = EntitlementCheckResult { key: "z", known: false, allowed: false, kind: "", limit_value: -1, remaining: -1 }
+    assert explain_decision(unknown, "free") == "The free plan has no dimension named z."
+}
+

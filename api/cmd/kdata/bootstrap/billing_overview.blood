@@ -202,3 +202,48 @@ pub fn decide_entitlement(rows: Vec<commercial.EntitlementRow>, buckets: Vec<quo
     }
     EntitlementCheckResult { key: key.clone(), known: false, allowed: false, kind: "", limit_value: -1, remaining: -1 }
 }
+
+pub const ROUTE_ENTITLEMENT_EXPLAIN: u32 = 1212u32
+
+@derive(http.Query)
+pub struct ExplainQuery { pub key: str = "" }
+
+@derive(std.Json)
+pub struct EntitlementExplanation { pub key: str, pub plan_key: str, pub allowed: bool, pub reason: str }
+
+pub fn register_entitlement_explain_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/workspaces/{id}/entitlements/explain", ROUTE_ENTITLEMENT_EXPLAIN)?
+}
+
+/// The reason behind an entitlement decision, in words a workspace owner can act on.
+pub fn explain_decision(d: EntitlementCheckResult, plan_key: str) -> str {
+    if !d.known { return "The ${plan_key} plan has no dimension named ${d.key}." }
+    if d.allowed { return "The ${plan_key} plan grants ${d.key}." }
+    if d.kind == "bucket" && d.limit_value >= 0 && d.remaining <= 0 { return "The ${d.key} allowance of the ${plan_key} plan is used up for the current period." }
+    "The ${plan_key} plan does not include ${d.key}; upgrading the plan may enable it."
+}
+
+/// Why the plan allows or denies one dimension (`?key=`). Members only; others get 404.
+pub fn handle_entitlement_explain(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return billing_not_found() }
+    let role = workspaces.find_member_role_any_status(workspace_id.clone(), caller.user_id.clone()) ?? .None
+    let .Some(_) = role else { return billing_not_found() }
+    let bad = http.Response.error_json(422u16, "invalid_query", "key is required")
+    let q = try { http.parse_query<ExplainQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+        http.QueryError.MalformedQuery { .. } => return bad,
+        http.QueryError.MissingField { .. } => return bad,
+        http.QueryError.DuplicateField { .. } => return bad,
+        http.QueryError.InvalidField { .. } => return bad,
+    }
+    if q.key == "" { return bad }
+    let rows = try { commercial.read_workspace_entitlements(workspace_id.clone())? } catch {
+        commercial.CommercialError.FreePlanMissing => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+        commercial.CommercialError.Storage => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+        commercial.CommercialError.Internal => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+    }
+    let buckets = quotas.list_current_buckets(workspace_id.clone()) ?? []
+    let plan = commercial.workspace_plan_key(workspace_id) ?? ""
+    let d = decide_entitlement(rows, buckets, q.key.clone())
+    http.Response.json(200u16, EntitlementExplanation { key: q.key.clone(), plan_key: plan.clone(), allowed: d.allowed, reason: explain_decision(d, plan) })
+}
