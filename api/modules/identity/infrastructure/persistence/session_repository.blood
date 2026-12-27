@@ -25,3 +25,11 @@ pub fn revoke_session_by_token_hash(token_hash: str) -> bool needs { sql.Db } fa
 pub fn revoke_all_sessions_of_user(user_id: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE identity.sessions SET revoked_at = now() WHERE user_id = $user_id AND revoked_at IS NULL".exec()?
 }
+
+@derive(sql.Row)
+pub struct SessionSummary { pub id: str, pub created_at: str, pub expires_at: str }
+
+/// The caller's live sessions, newest first. Token hashes are never selected.
+pub fn list_live_sessions(user_id: str) -> Vec<SessionSummary> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at FROM identity.sessions WHERE user_id = $user_id AND revoked_at IS NULL AND expires_at > now() ORDER BY created_at DESC LIMIT 50".query_as<SessionSummary>()?
+}

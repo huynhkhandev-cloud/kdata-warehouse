@@ -167,10 +167,16 @@ test "logging out everywhere ends every session of the caller and no one else's"
                 let b = std.json.decode<LoginResponseBody>(std.bytes.to_str(http.call(.Post, "/v1/auth/login", "", login_body(mine, "correct horse battery")).body.as_bytes())?)?
                 let other = std.json.decode<LoginResponseBody>(std.bytes.to_str(http.call(.Post, "/v1/auth/login", "", login_body(theirs, "correct horse battery")).body.as_bytes())?)?
                 assert http.call(.Post, "/v1/auth/logout-all", "").status == 401u16
+                let listed = http.call(.Get, "/v1/me/sessions", "Authorization: Bearer ${a.token}")
+                assert listed.status == 200u16
+                let sessions = std.json.decode<SessionListBody>(std.bytes.to_str(listed.body.as_bytes())?)?
+                assert sessions.sessions.len() == 2
+                assert http.call(.Get, "/v1/me/sessions", "").status == 401u16
                 assert http.call(.Post, "/v1/auth/logout-all", "Authorization: Bearer ${a.token}").status == 204u16
                 assert http.call(.Get, "/v1/me", "Authorization: Bearer ${a.token}").status == 401u16
                 assert http.call(.Get, "/v1/me", "Authorization: Bearer ${b.token}").status == 401u16
                 assert http.call(.Get, "/v1/me", "Authorization: Bearer ${other.token}").status == 200u16
+                assert http.call(.Get, "/v1/me/sessions", "Authorization: Bearer ${other.token}").status == 200u16
             }
         }
     }

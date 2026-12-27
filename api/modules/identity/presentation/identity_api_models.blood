@@ -14,3 +14,9 @@ pub struct LoginResponseBody { pub token: str, pub user_id: str }
 
 @derive(std.Json)
 pub struct ChangePasswordBody { pub current_password: str, pub new_password: str }
+
+@derive(std.Json)
+pub struct SessionLine { pub id: str, pub created_at: str, pub expires_at: str }
+
+@derive(std.Json)
+pub struct SessionListBody { pub sessions: Vec<SessionLine> }
