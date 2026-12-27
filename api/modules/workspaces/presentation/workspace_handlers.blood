@@ -11,11 +11,25 @@ fn create_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Ra
     http.Response.json(201u16, WorkspaceBody { id: id, name: body.name, slug: body.slug, status: "active" })
 }
 
+@derive(http.Query)
+pub struct ListPageQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
+
 fn list_handler(req: http.Request) -> http.Response needs { sql.Db } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+    let q = try { http.parse_query<ListPageQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+        http.QueryError.MalformedQuery { .. } => return bad,
+        http.QueryError.MissingField { .. } => return bad,
+        http.QueryError.DuplicateField { .. } => return bad,
+        http.QueryError.InvalidField { .. } => return bad,
+    }
     let rows = try { list_workspaces_for_user(caller.user_id)? } catch { _ => return error_response(WorkspaceError.Storage) }
     let items: Vec<WorkspaceBody> = []
-    for r in rows { items.push(WorkspaceBody { id: r.id.clone(), name: r.name.clone(), slug: r.slug.clone(), status: r.status.clone() }) }
+    let at: i64 = 0
+    for r in rows {
+        if kernel.in_page(at, q.limit, q.offset) { items.push(WorkspaceBody { id: r.id.clone(), name: r.name.clone(), slug: r.slug.clone(), status: r.status.clone() }) }
+        at = at + 1
+    }
     http.Response.json(200u16, WorkspaceListBody { workspaces: items })
 }
 
@@ -30,9 +44,20 @@ fn add_member_handler(req: http.Request) -> http.Response needs { sql.Db, std.sy
 fn list_members_handler(req: http.Request) -> http.Response needs { sql.Db } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+    let q = try { http.parse_query<ListPageQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+        http.QueryError.MalformedQuery { .. } => return bad,
+        http.QueryError.MissingField { .. } => return bad,
+        http.QueryError.DuplicateField { .. } => return bad,
+        http.QueryError.InvalidField { .. } => return bad,
+    }
     let rows = try { list_workspace_members(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
     let items: Vec<MemberBody> = []
-    for r in rows { items.push(MemberBody { user_id: r.user_id.clone(), role: r.role.clone() }) }
+    let at: i64 = 0
+    for r in rows {
+        if kernel.in_page(at, q.limit, q.offset) { items.push(MemberBody { user_id: r.user_id.clone(), role: r.role.clone() }) }
+        at = at + 1
+    }
     http.Response.json(200u16, MemberListBody { members: items })
 }
 

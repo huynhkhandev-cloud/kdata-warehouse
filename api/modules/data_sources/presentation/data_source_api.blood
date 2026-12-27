@@ -29,6 +29,9 @@ pub struct SourceCreatedBody { pub id: str }
 
 /// Route ids 500-599 belong to data sources.
 pub const ROUTE_REGISTER_SOURCE: u32 = 500u32
+@derive(http.Query)
+pub struct SourcePageQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
+
 pub const ROUTE_LIST_SOURCES: u32 = 501u32
 pub const ROUTE_REQUEST_IMPORT: u32 = 502u32
 pub const ROUTE_READ_IMPORT: u32 = 503u32
@@ -62,9 +65,20 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
             http.Response.json(201u16, SourceCreatedBody { id: id })
         },
         ROUTE_LIST_SOURCES => {
+            let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+            let q = try { http.parse_query<SourcePageQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+                http.QueryError.MalformedQuery { .. } => return bad,
+                http.QueryError.MissingField { .. } => return bad,
+                http.QueryError.DuplicateField { .. } => return bad,
+                http.QueryError.InvalidField { .. } => return bad,
+            }
             let rows = try { list_data_sources(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
             let items: Vec<SourceBody> = []
-            for r in rows { items.push(SourceBody { id: r.id.clone(), name: r.name.clone(), kind: r.kind.clone(), endpoint: r.endpoint.clone(), status: r.status.clone() }) }
+            let at: i64 = 0
+            for r in rows {
+                if kernel.in_page(at, q.limit, q.offset) { items.push(SourceBody { id: r.id.clone(), name: r.name.clone(), kind: r.kind.clone(), endpoint: r.endpoint.clone(), status: r.status.clone() }) }
+                at = at + 1
+            }
             http.Response.json(200u16, SourceListBody { data_sources: items })
         },
         ROUTE_REQUEST_IMPORT => {
