@@ -9,3 +9,14 @@ pub fn read_subscription_view(workspace_id: str) -> Option<SubscriptionView> nee
 pub fn read_published_plan_dimensions() -> Vec<PlanDimensionRow> needs { sql.Db } fails { CommercialError } {
     list_published_plan_dimensions() catch { _ => fail CommercialError.Storage }
 }
+
+/// Marks the paid period to end without renewal. Callers check permission first.
+/// Returns false when there is no running paid period to cancel.
+pub fn cancel_subscription_at_period_end(workspace_id: str) -> bool needs { sql.Db } fails { CommercialError } {
+    schedule_cancellation(workspace_id) catch { _ => fail CommercialError.Storage }
+}
+
+/// Undoes a scheduled cancellation. Returns false when nothing was scheduled or the period ended.
+pub fn resume_subscription(workspace_id: str) -> bool needs { sql.Db } fails { CommercialError } {
+    resume_scheduled_subscription(workspace_id) catch { _ => fail CommercialError.Storage }
+}

@@ -44,6 +44,8 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if route == ROUTE_DELETE_DATASET { return handle_delete_dataset(req) }
         if route == ROUTE_LIST_PLANS { return handle_list_plans(req) }
         if route == ROUTE_READ_SUBSCRIPTION { return handle_read_subscription(req) }
+        if route == ROUTE_CANCEL_SUBSCRIPTION { return handle_subscription_renewal(req, true) }
+        if route == ROUTE_RESUME_SUBSCRIPTION { return handle_subscription_renewal(req, false) }
         if route == ROUTE_PAYMENT_WEBHOOK { return handle_payment_webhook(req) }
         if ai.owns_route(route) { return ai.handle_ai_request(req) }
         if analytics.owns_route(route) { return analytics.handle_analytics_request(req) }

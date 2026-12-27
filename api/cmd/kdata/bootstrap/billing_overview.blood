@@ -2,6 +2,8 @@ namespace kdata;
 
 pub const ROUTE_LIST_PLANS: u32 = 1204u32
 pub const ROUTE_READ_SUBSCRIPTION: u32 = 1205u32
+pub const ROUTE_CANCEL_SUBSCRIPTION: u32 = 1206u32
+pub const ROUTE_RESUME_SUBSCRIPTION: u32 = 1207u32
 
 @derive(std.Json)
 pub struct PlanDimensionLine { pub key: str, pub kind: str, pub enabled: bool, pub limit_value: i64, pub period_seconds: i64 }
@@ -18,6 +20,8 @@ pub struct SubscriptionBody { pub plan_key: str, pub plan_name: str, pub version
 pub fn register_billing_overview_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/v1/plans", ROUTE_LIST_PLANS)?
     b.add(.Get, "/v1/workspaces/{id}/subscription", ROUTE_READ_SUBSCRIPTION)?
+    b.add(.Post, "/v1/workspaces/{id}/subscription/cancel", ROUTE_CANCEL_SUBSCRIPTION)?
+    b.add(.Post, "/v1/workspaces/{id}/subscription/resume", ROUTE_RESUME_SUBSCRIPTION)?
 }
 
 fn billing_not_found() -> http.Response { http.Response.error_json(404u16, "not_found", "route not found") }
@@ -68,4 +72,38 @@ pub fn handle_read_subscription(req: http.Request) -> http.Response needs { sql.
     }
     let .Some(s) = found else { return billing_not_found() }
     http.Response.json(200u16, SubscriptionBody { plan_key: s.plan_key.clone(), plan_name: s.plan_name.clone(), version: s.version_number, state: s.state.clone(), started_at: s.started_at.clone(), period_end: s.period_end.clone() })
+}
+
+@derive(Copy, Eq, Show)
+pub enum SubscriptionChangeError { Forbidden, NotFound, NothingToChange, Storage }
+
+/// Schedules (`cancel` true) or undoes (`cancel` false) the end of a paid period. Only holders of
+/// `ManageBilling` may; the change is audited. Cancelling does not stop service early: the plan
+/// stays until the period ends, then the worker moves the workspace to Free.
+pub fn change_subscription_renewal(workspace_id: str, actor_id: str, cancel: bool) -> () needs { sql.Db, std.sys.Random } fails { SubscriptionChangeError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.ManageBilling) catch {
+        workspaces.WorkspaceError.Forbidden => fail SubscriptionChangeError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail SubscriptionChangeError.NotFound,
+        _ => fail SubscriptionChangeError.Storage,
+    }
+    let changed = if cancel {
+        commercial.cancel_subscription_at_period_end(workspace_id.clone()) catch { _ => fail SubscriptionChangeError.Storage }
+    } else {
+        commercial.resume_subscription(workspace_id.clone()) catch { _ => fail SubscriptionChangeError.Storage }
+    }
+    if !changed { fail SubscriptionChangeError.NothingToChange }
+    let action = if cancel { "subscription.cancel" } else { "subscription.resume" }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: action, target: workspace_id.clone(), detail: "" }) catch { _ => fail SubscriptionChangeError.Storage }
+}
+
+pub fn handle_subscription_renewal(req: http.Request, cancel: bool) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return billing_not_found() }
+    try { change_subscription_renewal(workspace_id, caller.user_id, cancel)? } catch {
+        SubscriptionChangeError.Forbidden => return http.Response.error_json(403u16, "forbidden", "subscription request failed"),
+        SubscriptionChangeError.NotFound => return billing_not_found(),
+        SubscriptionChangeError.NothingToChange => return http.Response.error_json(409u16, "nothing_to_change", "no paid period to change"),
+        SubscriptionChangeError.Storage => return http.Response.error_json(503u16, "unavailable", "subscription request failed"),
+    }
+    http.Response.no_content()
 }

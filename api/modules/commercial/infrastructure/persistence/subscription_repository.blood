@@ -46,9 +46,9 @@ pub fn extend_paid_period(workspace_id: str, seconds: i64) -> () needs { sql.Db 
 @derive(sql.Row)
 pub struct ExpiredWorkspace { pub workspace_id: str }
 
-/// Active subscriptions whose paid period has ended.
+/// Active or cancel-scheduled subscriptions whose paid period has ended.
 pub fn list_expired_workspaces() -> Vec<ExpiredWorkspace> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT workspace_id FROM commercial.subscriptions WHERE state = 'active' AND period_end IS NOT NULL AND period_end < now() ORDER BY period_end LIMIT 100".query_as<ExpiredWorkspace>()?
+    sql"SELECT workspace_id FROM commercial.subscriptions WHERE state IN ('active', 'cancel_scheduled') AND period_end IS NOT NULL AND period_end < now() ORDER BY period_end LIMIT 100".query_as<ExpiredWorkspace>()?
 }
 
 pub fn clear_period(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
@@ -73,4 +73,17 @@ pub struct PlanDimensionRow { pub plan_key: str, pub plan_name: str, pub version
 /// Every dimension of every published plan version; a missing limit or period reads as -1 and 0.
 pub fn list_published_plan_dimensions() -> Vec<PlanDimensionRow> needs { sql.Db } fails { sql.Error } {
     sql"SELECT p.plan_key AS plan_key, p.name AS plan_name, v.version_number::bigint AS version_number, d.dimension_key AS dimension_key, d.kind AS kind, d.enabled AS enabled, COALESCE(d.limit_value, -1)::bigint AS limit_value, COALESCE(d.period_seconds, 0)::bigint AS period_seconds FROM commercial.plans p JOIN commercial.plan_versions v ON v.plan_id = p.id JOIN commercial.plan_dimensions d ON d.plan_version_id = v.id WHERE v.status = 'published' ORDER BY p.plan_key, v.version_number, d.dimension_key".query_as<PlanDimensionRow>()?
+}
+
+/// Schedules the end of a running paid period. False when the subscription is not active or has
+/// no paid period (the Free plan has nothing to cancel).
+pub fn schedule_cancellation(workspace_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE commercial.subscriptions SET state = 'cancel_scheduled' WHERE workspace_id = $workspace_id AND state = 'active' AND period_end IS NOT NULL AND period_end > now()".exec()?
+    changed == 1
+}
+
+/// Undoes a scheduled cancellation while the paid period is still running.
+pub fn resume_scheduled_subscription(workspace_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE commercial.subscriptions SET state = 'active' WHERE workspace_id = $workspace_id AND state = 'cancel_scheduled' AND period_end IS NOT NULL AND period_end > now()".exec()?
+    changed == 1
 }

@@ -54,3 +54,35 @@ test "a downgrade never drops an allowance below usage already consumed" {
         }
     }
 }
+
+fn state_of(workspace_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT state FROM commercial.subscriptions WHERE workspace_id = $workspace_id".scalar<str>()?
+}
+
+test "a paid subscription can be cancelled at period end, resumed, and downgrades when the period lapses" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let ws = workspaces.create_workspace("user-${tag}", "C", "can-${tag}")?
+            // The Free plan has no paid period, so there is nothing to cancel.
+            assert !cancel_subscription_at_period_end(ws.clone())?
+            let _ = apply_payment(PaymentNotice { transaction_id: "tx-${ws}", workspace_id: ws.clone(), plan_key: "pro", amount_minor: 100 })?
+            assert !resume_subscription(ws.clone())?
+            assert cancel_subscription_at_period_end(ws.clone())?
+            assert state_of(ws.clone())? == "cancel_scheduled"
+            assert plan_of(ws.clone())? == "pro"
+            assert !cancel_subscription_at_period_end(ws.clone())?
+            assert resume_subscription(ws.clone())?
+            assert state_of(ws.clone())? == "active"
+            assert cancel_subscription_at_period_end(ws.clone())?
+
+            let _ = sql"UPDATE commercial.subscriptions SET period_end = now() - interval '1 day' WHERE workspace_id = $ws".exec()?
+            let _ = downgrade_expired_subscriptions()
+            assert plan_of(ws.clone())? == "free"
+            assert state_of(ws.clone())? == "active"
+            assert !resume_subscription(ws.clone())?
+        }
+    }
+}
+
