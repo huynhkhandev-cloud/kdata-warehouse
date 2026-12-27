@@ -113,6 +113,10 @@ test "an owner can restore a deleted workspace and nobody else can" {
             assert by_editor == WorkspaceError.Forbidden
             let by_stranger = try { restore_workspace_as(ws.clone(), "nobody-${tag}")?; WorkspaceError.Internal } catch { e => e }
             assert by_stranger == WorkspaceError.NotFound
+            let _ = sql"UPDATE workspaces.workspaces SET deleted_at = now() - interval '31 days' WHERE id = $ws".exec()?
+            let too_late = try { restore_workspace_as(ws.clone(), owner.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert too_late == WorkspaceError.NotFound
+            let _ = sql"UPDATE workspaces.workspaces SET deleted_at = now() - interval '29 days' WHERE id = $ws".exec()?
             restore_workspace_as(ws.clone(), owner.clone())?
             assert workspace_is_active(ws.clone()) == true
             assert find_member_role(ws.clone(), editor.clone())? == .Some("editor")

@@ -53,8 +53,9 @@ pub fn list_all_workspaces() -> Vec<WorkspaceRecord> needs { sql.Db } fails { sq
     sql"SELECT id, owner_id, name, slug, status FROM workspaces.workspaces WHERE status <> 'soft_deleted' ORDER BY created_at DESC LIMIT 100".query_as<WorkspaceRecord>()?
 }
 
-/// Brings a soft-deleted workspace back to active. Returns false if it was not soft-deleted.
+/// Brings a soft-deleted workspace back to active. Returns false if it was not soft-deleted or was
+/// deleted more than 30 days ago (the documented default retention proposal [R]).
 pub fn restore_soft_deleted_workspace(id: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let changed = sql"UPDATE workspaces.workspaces SET status = 'active', deleted_at = NULL WHERE id = $id AND status = 'soft_deleted'".exec()?
+    let changed = sql"UPDATE workspaces.workspaces SET status = 'active', deleted_at = NULL WHERE id = $id AND status = 'soft_deleted' AND deleted_at > now() - interval '30 days'".exec()?
     changed == 1
 }
