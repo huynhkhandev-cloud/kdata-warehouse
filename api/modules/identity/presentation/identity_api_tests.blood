@@ -66,3 +66,37 @@ test "register, login, profile, logout and validation through the HTTP API" {
         }
     }
 }
+
+test "changing the password needs the current one and ends every session" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            provide { IdentityTestApp } {
+                let email = "user-${kernel.new_identifier()?}@example.com"
+                let _ = http.call(.Post, "/v1/auth/register", "", register_body(email))
+                let first = http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery"))
+                let one = std.json.decode<LoginResponseBody>(std.bytes.to_str(first.body.as_bytes())?)?
+                let second = http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery"))
+                let two = std.json.decode<LoginResponseBody>(std.bytes.to_str(second.body.as_bytes())?)?
+                let auth = "Authorization: Bearer ${one.token}"
+
+                let anon = http.call(.Post, "/v1/me/password", "", "{\"current_password\":\"x\",\"new_password\":\"y\"}")
+                assert anon.status == 401u16
+                let wrong = http.call(.Post, "/v1/me/password", auth, "{\"current_password\":\"not the password\",\"new_password\":\"a brand new passphrase\"}")
+                assert wrong.status == 401u16
+                let weak = http.call(.Post, "/v1/me/password", auth, "{\"current_password\":\"correct horse battery\",\"new_password\":\"short\"}")
+                assert weak.status == 422u16
+                let stillworks = http.call(.Get, "/v1/me", auth)
+                assert stillworks.status == 200u16
+
+                let changed = http.call(.Post, "/v1/me/password", auth, "{\"current_password\":\"correct horse battery\",\"new_password\":\"a brand new passphrase\"}")
+                assert changed.status == 204u16
+                assert http.call(.Get, "/v1/me", auth).status == 401u16
+                assert http.call(.Get, "/v1/me", "Authorization: Bearer ${two.token}").status == 401u16
+                assert http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery")).status == 401u16
+                assert http.call(.Post, "/v1/auth/login", "", login_body(email, "a brand new passphrase")).status == 200u16
+            }
+        }
+    }
+}
+

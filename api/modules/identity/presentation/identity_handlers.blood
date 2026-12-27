@@ -23,6 +23,13 @@ fn me_handler(req: http.Request) -> http.Response needs { sql.Db } {
     http.Response.json(200u16, UserResponseBody { id: user.user_id, email: user.email, display_name: user.display_name })
 }
 
+fn change_password_handler(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { authenticate_request(req)? } catch { e => return identity_error_response(e) }
+    let body = try { req.json<ChangePasswordBody>()? } catch { http.Answered { answer } => return answer }
+    try { change_password(caller.user_id, body.current_password, body.new_password, cost)? } catch { e => return identity_error_response(e) }
+    http.Response.no_content()
+}
+
 /// Dispatches an identity route. Handlers stay thin: parse, call one use case, map the result.
 pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
     match req.route_id() {
@@ -30,6 +37,7 @@ pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> htt
         ROUTE_LOGIN => login_handler(req, cost),
         ROUTE_LOGOUT => logout_handler(req),
         ROUTE_ME => me_handler(req),
+        ROUTE_CHANGE_PASSWORD => change_password_handler(req, cost),
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
 }
