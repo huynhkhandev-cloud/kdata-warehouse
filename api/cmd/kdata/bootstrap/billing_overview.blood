@@ -107,3 +107,23 @@ pub fn handle_subscription_renewal(req: http.Request, cancel: bool) -> http.Resp
     }
     http.Response.no_content()
 }
+
+pub const ROUTE_PROVIDER_TYPES: u32 = 1208u32
+
+@derive(std.Json)
+pub struct ProviderTypeLine { pub kind: str, pub label: str, pub configure_path: str, pub fields: Vec<str> }
+
+@derive(std.Json)
+pub struct ProviderTypeListBody { pub provider_types: Vec<ProviderTypeLine> }
+
+pub fn register_provider_types_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/email/provider-types", ROUTE_PROVIDER_TYPES)?
+}
+
+/// The sending providers that can be configured, for any signed-in user.
+pub fn handle_provider_types(req: http.Request) -> http.Response needs { sql.Db } {
+    let _ = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let lines: Vec<ProviderTypeLine> = []
+    for t in email.provider_type_catalog() { lines.push(ProviderTypeLine { kind: t.kind.clone(), label: t.label.clone(), configure_path: t.configure_path.clone(), fields: t.fields.clone() }) }
+    http.Response.json(200u16, ProviderTypeListBody { provider_types: lines })
+}

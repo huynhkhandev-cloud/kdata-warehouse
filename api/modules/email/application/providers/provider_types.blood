@@ -1,0 +1,15 @@
+namespace email;
+
+pub struct ProviderType { pub kind: str, pub label: str, pub configure_path: str, pub fields: Vec<str> }
+
+/// The sending providers a workspace can configure, with the body fields for each and the path
+/// to PUT it to, relative to /v1/workspaces/{id}/.
+/// Each needs a plan that includes `email.custom_provider`. SMTP is absent on purpose: it is not
+/// implemented.
+pub fn provider_type_catalog() -> Vec<ProviderType> {
+    [
+        ProviderType { kind: "postmark", label: "Postmark", configure_path: "email-provider", fields: ["from_address", "server_token"] },
+        ProviderType { kind: "cloudflare", label: "Cloudflare Email Service", configure_path: "email-provider/cloudflare", fields: ["from_address", "account_id", "token"] },
+        ProviderType { kind: "http", label: "Generic HTTPS endpoint", configure_path: "email-provider/http", fields: ["from_address", "endpoint", "token"] },
+    ]
+}

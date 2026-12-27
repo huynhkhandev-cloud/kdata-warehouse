@@ -35,3 +35,13 @@ test "a new workspace reads its free subscription and published plans list free 
         }
     }
 }
+
+test "the provider catalog names every configurable provider and no SMTP" {
+    let types = email.provider_type_catalog()
+    assert types.len() == 3
+    let kinds: Vec<str> = []
+    for t in types { kinds.push(t.kind.clone()) }
+    assert kinds == ["postmark", "cloudflare", "http"]
+    for t in types { assert t.fields.len() >= 2 && t.fields[0] == "from_address" }
+}
+
