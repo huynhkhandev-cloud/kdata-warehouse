@@ -132,3 +132,25 @@ test "repeated wrong passwords lock sign-in for that email, and a success resets
     }
 }
 
+test "guessing the current password through password change is throttled" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            provide { IdentityTestApp } {
+                let email = "user-${kernel.new_identifier()?}@example.com"
+                let _ = http.call(.Post, "/v1/auth/register", "", register_body(email))
+                let ok = http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery"))
+                let me = std.json.decode<LoginResponseBody>(std.bytes.to_str(ok.body.as_bytes())?)?
+                let auth = "Authorization: Bearer ${me.token}"
+                for _i in 0..10 {
+                    assert http.call(.Post, "/v1/me/password", auth, "{\"current_password\":\"wrong guess here\",\"new_password\":\"a brand new passphrase\"}").status == 401u16
+                }
+                let locked = http.call(.Post, "/v1/me/password", auth, "{\"current_password\":\"correct horse battery\",\"new_password\":\"a brand new passphrase\"}")
+                assert locked.status == 429u16
+                // Sign-in is a separate counter and still works.
+                assert http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery")).status == 200u16
+            }
+        }
+    }
+}
+
