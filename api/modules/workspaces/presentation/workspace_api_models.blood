@@ -26,3 +26,6 @@ pub struct RenameBody { pub name: str }
 
 @derive(std.Json)
 pub struct TransferBody { pub user_id: str }
+
+@derive(std.Json)
+pub struct WorkspaceDetailBody { pub id: str, pub name: str, pub slug: str, pub status: str, pub role: str }

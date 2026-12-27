@@ -52,6 +52,10 @@ test "a suspended workspace answers as absent to members until it is reactivated
             let ws = create_workspace(owner.clone(), "Sus", "sus-${tag}")?
             assert workspace_is_active(ws.clone())
             assert set_workspace_status(ws.clone(), "suspended")?
+            let seen = read_workspace_for_member(ws.clone(), owner.clone())?
+            assert seen.status == "suspended" && seen.role == "owner"
+            let unseen = try { let _ = read_workspace_for_member(ws.clone(), "nobody")?; WorkspaceError.Internal } catch { e => e }
+            assert unseen == WorkspaceError.NotFound
             assert !workspace_is_active(ws.clone())
             let blocked = try { let _ = list_workspace_members(ws.clone(), owner.clone())?; WorkspaceError.Internal } catch { e => e }
             assert blocked == WorkspaceError.NotFound

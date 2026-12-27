@@ -10,6 +10,7 @@ pub const ROUTE_REMOVE_MEMBER: u32 = 205u32
 pub const ROUTE_RENAME_WORKSPACE: u32 = 206u32
 pub const ROUTE_DELETE_WORKSPACE: u32 = 207u32
 pub const ROUTE_TRANSFER_OWNERSHIP: u32 = 208u32
+pub const ROUTE_READ_WORKSPACE: u32 = 209u32
 
 pub fn register_workspace_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces", ROUTE_CREATE_WORKSPACE)?
@@ -19,6 +20,7 @@ pub fn register_workspace_routes(mut b: http.RouterBuilder) fails { http.RouteCo
     b.add(.Put, "/v1/workspaces/{id}/members/{user}", ROUTE_CHANGE_ROLE)?
     b.add(.Delete, "/v1/workspaces/{id}/members/{user}", ROUTE_REMOVE_MEMBER)?
     b.add(.Put, "/v1/workspaces/{id}", ROUTE_RENAME_WORKSPACE)?
+    b.add(.Get, "/v1/workspaces/{id}", ROUTE_READ_WORKSPACE)?
     b.add(.Delete, "/v1/workspaces/{id}", ROUTE_DELETE_WORKSPACE)?
     b.add(.Post, "/v1/workspaces/{id}/transfer-ownership", ROUTE_TRANSFER_OWNERSHIP)?
 }

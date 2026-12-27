@@ -33,3 +33,9 @@ pub fn force_member_role(workspace_id: str, user_id: str, role: str) -> bool nee
     let changed = sql"UPDATE workspaces.members SET role = $role WHERE workspace_id = $workspace_id AND user_id = $user_id".exec()?
     changed == 1
 }
+
+/// The member's role whatever the workspace status, so an owner can still see a suspended
+/// workspace. Deleted workspaces are excluded by the caller's lookup of the workspace itself.
+pub fn find_member_role_any_status(workspace_id: str, user_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT role FROM workspaces.members WHERE workspace_id = $workspace_id AND user_id = $user_id".scalar_opt<str>()?
+}

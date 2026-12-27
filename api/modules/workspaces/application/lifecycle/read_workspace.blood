@@ -1,0 +1,14 @@
+namespace workspaces;
+
+pub struct WorkspaceView { pub id: str, pub name: str, pub slug: str, pub status: str, pub role: str }
+
+/// One workspace as its member sees it, including the member's role. Works for a suspended
+/// workspace too, so the owner can see why it is blocked; non-members and deleted workspaces
+/// read as not found.
+pub fn read_workspace_for_member(workspace_id: str, user_id: str) -> WorkspaceView needs { sql.Db } fails { WorkspaceError } {
+    let found = find_workspace_by_id(workspace_id.clone()) catch { _ => fail WorkspaceError.Storage }
+    let .Some(w) = found else { fail WorkspaceError.NotFound }
+    let role = find_member_role_any_status(workspace_id, user_id) catch { _ => fail WorkspaceError.Storage }
+    let .Some(r) = role else { fail WorkspaceError.NotFound }
+    WorkspaceView { id: w.id.clone(), name: w.name.clone(), slug: w.slug.clone(), status: w.status.clone(), role: r.clone() }
+}
