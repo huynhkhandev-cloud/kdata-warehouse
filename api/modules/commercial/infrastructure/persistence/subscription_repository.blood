@@ -29,3 +29,11 @@ pub fn insert_payment(transaction_id: str, workspace_id: str, plan_key: str, amo
 pub fn workspace_has_enabled_dimension(workspace_id: str, dimension_key: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM commercial.subscriptions s JOIN commercial.plan_dimensions d ON d.plan_version_id = s.plan_version_id WHERE s.workspace_id = $workspace_id AND s.state = 'active' AND d.dimension_key = $dimension_key AND d.enabled)".scalar<bool>()?
 }
+
+@derive(sql.Row)
+pub struct PaymentRecord { pub transaction_id: str, pub plan_key: str, pub amount_minor: i64, pub received_at: str }
+
+/// Newest first, at most 100, for the billing history screen.
+pub fn list_workspace_payments(workspace_id: str) -> Vec<PaymentRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT transaction_id, plan_key, amount_minor, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS received_at FROM commercial.payments WHERE workspace_id = $workspace_id ORDER BY received_at DESC LIMIT 100".query_as<PaymentRecord>()?
+}

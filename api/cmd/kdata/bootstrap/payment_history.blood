@@ -1,0 +1,31 @@
+namespace kdata;
+
+pub const ROUTE_PAYMENT_HISTORY: u32 = 1201u32
+
+@derive(std.Json)
+pub struct PaymentLine { pub transaction_id: str, pub plan_key: str, pub amount_minor: i64, pub received_at: str }
+
+@derive(std.Json)
+pub struct PaymentHistoryBody { pub payments: Vec<PaymentLine> }
+
+pub fn register_payment_history_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/workspaces/{id}/payments", ROUTE_PAYMENT_HISTORY)?
+}
+
+/// Billing history for a workspace. Needs `ManageBilling` (owners and admins); anyone who is not
+/// a member gets 404 like every other workspace route. These are payment receipts recorded from
+/// verified provider notices, not invoices: there is no invoice numbering or tax data.
+pub fn handle_payment_history(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return http.Response.error_json(404u16, "not_found", "route not found") }
+    let allowed = try { workspaces.authorize_workspace_action(workspace_id.clone(), caller.user_id.clone(), workspaces.WorkspacePermission.ManageBilling)?; true } catch {
+        workspaces.WorkspaceError.Forbidden => false,
+        workspaces.WorkspaceError.NotFound => return http.Response.error_json(404u16, "not_found", "route not found"),
+        _ => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+    }
+    if !allowed { return http.Response.error_json(403u16, "forbidden", "billing access required") }
+    let rows = commercial.list_workspace_payments(workspace_id) ?? []
+    let lines: Vec<PaymentLine> = []
+    for r in rows { lines.push(PaymentLine { transaction_id: r.transaction_id.clone(), plan_key: r.plan_key.clone(), amount_minor: r.amount_minor, received_at: r.received_at.clone() }) }
+    http.Response.json(200u16, PaymentHistoryBody { payments: lines })
+}
