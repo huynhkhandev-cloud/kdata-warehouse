@@ -76,3 +76,25 @@ test "an exhausted dimension does not block another dimension of the same worksp
         }
     }
 }
+
+test "the usage listing reflects reservations and commits for the current period" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let workspace = "ws-${kernel.new_identifier()?}"
+            create_bucket(kernel.new_identifier()?, workspace, "email.send:monthly_accepted", 10, 2592000)?
+            let first = list_current_buckets(workspace.clone())?
+            assert first.len() == 1
+            assert first[0].allowance == 10 && first[0].consumed == 0 && first[0].reserved == 0
+
+            let held = reserve_quota(request_for(workspace.clone(), "u1", 4))?
+            assert list_current_buckets(workspace.clone())?[0].reserved == 4
+            let .Some(held_id) = held.reservation_id else { fail QuotaError.Internal }
+            commit_reservation(held_id, workspace.clone(), "email.send:monthly_accepted", 3)?
+            let after = list_current_buckets(workspace.clone())?
+            assert after[0].consumed == 3 && after[0].reserved == 0
+            assert list_current_buckets("ws-other")?.len() == 0
+        }
+    }
+}
+
