@@ -165,3 +165,41 @@ A handler: (1) extracts authenticated `AccessContext`, (2) parses/validates inpu
 ## Tests
 
 Colocated `*_tests.blood` per package/slice for unit and application tests; repository integration tests in the slice with a real PostgreSQL; cross-module and e2e packages under `api/tests/` as workspace members; provider contract tests under `email/providers/<name>/` using the shared suite package `email.providers.contract_suite`. See [definition of done](definition-of-done-and-review-checklist.md) for the required matrix.
+
+## Implemented module layout (verified with Blood 0.0.22)
+
+The first implemented modules fix the conventions below. They were chosen after checking that `blood check`, `blood lint` and `blood test` discover files in nested folders of one package **[V: executed; 48 tests found and passing before and after the move]**. Folders inside a package are organizational only: all files of a package share one namespace, so type and function names must be unique across the whole package.
+
+```text
+modules/identity/
+├── package.blood
+├── domain/
+│   ├── value_objects/   email_address, password_hash_format (+ PasswordHashCost)
+│   ├── policies/        password_policy, session_token_policy (lifetime and token hashing)
+│   └── errors/          identity_error (error kinds, HTTP status and code mapping)
+├── application/
+│   ├── registration/    register_user
+│   └── authentication/  authenticate_user, resolve_session (+ sign-out)
+├── infrastructure/
+│   ├── persistence/     identity_migrations, user_repository, session_repository
+│   └── security/        password_hasher (Argon2id)
+└── presentation/        routes, handlers, request/response models, error response, request authentication
+```
+
+| Folder | Holds | Rule |
+|---|---|---|
+| `domain/value_objects` | immutable, self-validating values and their formats | no I/O, no `sql`/`http` |
+| `domain/policies` | pure business rules and thresholds | pure functions over values |
+| `domain/errors` | the module's failure kinds and their public mapping | one error enum per module |
+| `application/<capability>` | one use case per file, grouped by business capability | orchestrates domain and infrastructure, owns authorization and error translation |
+| `infrastructure/persistence` | migrations and repositories | the only place with SQL |
+| `infrastructure/security` | cryptographic adapters | no business rules |
+| `presentation` | HTTP transport only | thin handlers |
+
+Decisions:
+
+- **Tests are colocated** as `<name>_tests.blood` beside the file they verify. Blood's documented convention is sibling `*_tests.blood` files, and `blood test <file>` runs the sibling tests of a file; a separate `tests/` tree would break that association. Cross-layer integration tests live with the layer they enter through (for identity, `presentation/identity_api_tests.blood`).
+- **`session_token` became `session_token_policy`.** It holds a lifetime constant and a hashing rule, not a value object.
+- **Migrations stay inside their module** (`infrastructure/persistence`), and the composition root concatenates them; version ranges are reserved per module (identity 100–199) because `sql.migrate` requires globally ascending versions.
+- **Small modules stay flat where a folder would hold one file**: `kernel` has `encoding/` (two related files) and keeps `identifiers.blood` at the package root; `testing_support` has one file at the root.
+- **Dependency direction is enforced for the domain only** (no `sql.`, `http.` or `std.sys.` in any `domain/` folder, checked by search). Application code currently calls repository functions of the same package directly, because Blood has no import boundary inside a package. Introducing `service` ports with `Postgres` layers for repositories is the planned fix and is recorded as a remaining issue in [implementation status](../23-roadmap/implementation-status.md).

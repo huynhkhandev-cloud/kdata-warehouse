@@ -24,3 +24,9 @@ Identity and sessions, persistence (PostgreSQL repositories, migrations), HTTP A
 
 1. **Backend I/O in Blood.** Blood has a PostgreSQL wire client package (`pg`) and an `http` package, but their production suitability is unverified. The next step is spikes S1–S3 and S5 with a go/no-go before writing repositories.
 2. **Scope.** The full 25-domain platform is not achievable in one session; build by vertical slice in the order in the [roadmap](implementation-roadmap.md).
+
+## Update: backend work on `develop`
+
+Implemented and committed (not pushed): `kernel`, `identity` (registration, sessions, sign-in API, integration-tested against PostgreSQL through an in-process HTTP loopback). PostgreSQL access (`sql.pg`) and the HTTP server/client (`http`) were verified to work with Blood 0.0.22; both packages' crypto and TLS are documented by Blood as unaudited pre-alpha.
+
+Open architecture issue: application use cases call repository functions in the same package, so the application layer is not isolated from persistence by the compiler. Repositories should become `service` ports with `Postgres` and in-memory layers.
