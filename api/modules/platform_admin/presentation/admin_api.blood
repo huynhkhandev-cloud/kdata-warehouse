@@ -11,16 +11,24 @@ pub const ROUTE_SET_LIMIT: u32 = 800u32
 pub const ROUTE_SUSPEND: u32 = 801u32
 pub const ROUTE_REACTIVATE: u32 = 802u32
 pub const ROUTE_SET_USER_LIMIT: u32 = 803u32
+pub const ROUTE_LIST_WORKSPACES: u32 = 804u32
 
 pub fn register_admin_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Put, "/v1/admin/limits/{key}", ROUTE_SET_LIMIT)?
     b.add(.Post, "/v1/admin/workspaces/{id}/suspend", ROUTE_SUSPEND)?
     b.add(.Post, "/v1/admin/workspaces/{id}/reactivate", ROUTE_REACTIVATE)?
     b.add(.Put, "/v1/admin/users/{id}/limits/{key}", ROUTE_SET_USER_LIMIT)?
+    b.add(.Get, "/v1/admin/workspaces", ROUTE_LIST_WORKSPACES)?
 }
 
 @derive(std.Json)
 pub struct UserLimitBody { pub value: i64, pub reason: str }
+
+@derive(std.Json)
+pub struct AdminWorkspaceLine { pub id: str, pub owner_id: str, pub name: str, pub slug: str, pub status: str }
+
+@derive(std.Json)
+pub struct AdminWorkspaceListBody { pub workspaces: Vec<AdminWorkspaceLine> }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 800u32 && route_id < 900u32 }
 
@@ -30,6 +38,12 @@ fn error_response(e: AdminError) -> http.Response {
 
 pub fn handle_admin_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    if req.route_id() == ROUTE_LIST_WORKSPACES {
+        let rows = try { list_platform_workspaces(caller.user_id)? } catch { e => return error_response(e) }
+        let items: Vec<AdminWorkspaceLine> = []
+        for r in rows { items.push(AdminWorkspaceLine { id: r.id.clone(), owner_id: r.owner_id.clone(), name: r.name.clone(), slug: r.slug.clone(), status: r.status.clone() }) }
+        return http.Response.json(200u16, AdminWorkspaceListBody { workspaces: items })
+    }
     let .Some(subject) = req.param(0) else { return error_response(AdminError.NotFound) }
     match req.route_id() {
         ROUTE_SET_LIMIT => {

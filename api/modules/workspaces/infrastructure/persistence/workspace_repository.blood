@@ -47,3 +47,8 @@ pub fn workspace_status_is_active(id: str) -> bool needs { sql.Db } fails { sql.
 pub fn set_workspace_owner(id: str, owner_id: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE workspaces.workspaces SET owner_id = $owner_id WHERE id = $id".exec()?
 }
+
+/// Platform-wide listing for operators: newest first, at most 100, deleted ones excluded.
+pub fn list_all_workspaces() -> Vec<WorkspaceRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, owner_id, name, slug, status FROM workspaces.workspaces WHERE status <> 'soft_deleted' ORDER BY created_at DESC LIMIT 100".query_as<WorkspaceRecord>()?
+}

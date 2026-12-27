@@ -42,3 +42,9 @@ pub fn reactivate_workspace(actor_id: str, workspace_id: str) -> () needs { sql.
     if !changed { fail AdminError.NotFound }
     record(actor_id, workspace_id.clone(), "workspace.reactivate", workspace_id, "reactivated")?
 }
+
+/// Every live workspace, newest 100, so an operator can find one to suspend. Operators only.
+pub fn list_platform_workspaces(actor_id: str) -> Vec<workspaces.WorkspaceRecord> needs { sql.Db } fails { AdminError } {
+    require_operator(actor_id)?
+    workspaces.list_all_workspaces() catch { _ => fail AdminError.Storage }
+}

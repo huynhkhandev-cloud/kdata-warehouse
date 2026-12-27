@@ -14,6 +14,14 @@ test "only operators change limits or suspend workspaces, and every action is au
             let denied = try { set_user_limit_override(user.clone(), user.clone(), "user.workspaces.owned.max", 9, "self")?; AdminError.Internal } catch { e => e }
             assert denied == AdminError.NotOperator
 
+            let not_allowed = try { let _ = list_platform_workspaces(user.clone())?; AdminError.Internal } catch { e => e }
+            assert not_allowed == AdminError.NotOperator
+            let created = workspaces.create_workspace(user.clone(), "Listed", "lst-${tag}")?
+            let all = list_platform_workspaces(operator.clone())?
+            let found = false
+            for w in all { if w.id == created { found = true } }
+            assert found
+
             set_user_limit_override(operator.clone(), user.clone(), "user.workspaces.owned.max", 9, "enterprise pilot")?
             assert commercial.resolve_owned_workspace_limit(user.clone())? == 9
             let unknown = try { set_platform_limit(operator.clone(), "no.such.limit", 1)?; AdminError.Internal } catch { e => e }
