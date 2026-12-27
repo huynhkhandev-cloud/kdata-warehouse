@@ -24,6 +24,9 @@ test "queued mail waits for a provider, then is delivered, settled and not sent 
                 // No provider configured yet: the job must be retried, not failed.
                 assert process_delivery(key, first.clone()) == outbox.JobOutcome.RetryLater
 
+                let free_denied = try { configure_postmark(key, ws.clone(), owner.clone(), "noreply@example.com", "t")?; EmailError.Internal } catch { e => e }
+                assert free_denied == EmailError.Suppressed
+                let _ = sql"UPDATE commercial.subscriptions SET plan_version_id = 'plan-pro-v1' WHERE workspace_id = $ws".exec()?
                 configure_postmark(key, ws.clone(), owner.clone(), "noreply@example.com", "server-token-placeholder")?
                 http.ClientStubCtrl.on_post("/email", 200, "{\"ErrorCode\":0}")
                 assert process_delivery(key, first.clone()) == outbox.JobOutcome.Succeeded

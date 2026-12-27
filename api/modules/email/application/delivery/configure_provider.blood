@@ -8,6 +8,7 @@ pub fn configure_postmark(master_key: [u8], workspace_id: str, actor_id: str, fr
         workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
         _ => fail EmailError.Storage,
     }
+    if !commercial.workspace_has_feature(workspace_id.clone(), "email.custom_provider") { fail EmailError.Suppressed }
     let sender = normalize_recipient(from_address) catch { _ => fail EmailError.InvalidRecipient }
     if server_token.trim().len() == 0 { fail EmailError.MissingVariable }
     let id = kernel.new_identifier() catch { _ => fail EmailError.Internal }

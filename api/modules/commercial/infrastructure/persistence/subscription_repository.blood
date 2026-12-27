@@ -24,3 +24,8 @@ pub fn insert_payment(transaction_id: str, workspace_id: str, plan_key: str, amo
     let changed = sql"INSERT INTO commercial.payments (transaction_id, workspace_id, plan_key, amount_minor) VALUES ($transaction_id, $workspace_id, $plan_key, $amount_minor) ON CONFLICT (transaction_id) DO NOTHING".exec()?
     changed == 1
 }
+
+/// True when the workspace has an active subscription whose plan enables this switch.
+pub fn workspace_has_enabled_dimension(workspace_id: str, dimension_key: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM commercial.subscriptions s JOIN commercial.plan_dimensions d ON d.plan_version_id = s.plan_version_id WHERE s.workspace_id = $workspace_id AND s.state = 'active' AND d.dimension_key = $dimension_key AND d.enabled)".scalar<bool>()?
+}

@@ -1,0 +1,7 @@
+namespace commercial;
+
+/// Whether the workspace's current plan grants a feature switch. A storage failure reads as
+/// "not entitled", which fails closed.
+pub fn workspace_has_feature(workspace_id: str, feature_key: str) -> bool needs { sql.Db } {
+    workspace_has_enabled_dimension(workspace_id, feature_key) ?? false
+}

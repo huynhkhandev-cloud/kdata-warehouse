@@ -14,7 +14,7 @@ pub fn generate_draft(api_key: str, model: str, workspace_id: str, actor_id: str
     if !brief_is_acceptable(brief.clone()) { fail AiError.InvalidBrief }
     let reserved = quotas.reserve_quota(quotas.ReservationRequest {
         workspace_id: workspace_id.clone(), dimension_key: "ai.tokens:monthly", amount: GENERATION_TOKEN_RESERVATION,
-        idempotency_key: "ai-draft:${idempotency_key}", feature_entitled: true, subscription_active: true, warning_percent: 80,
+        idempotency_key: "ai-draft:${idempotency_key}", feature_entitled: commercial.workspace_has_feature(workspace_id.clone(), "ai.email_templates"), subscription_active: true, warning_percent: 80,
     }) catch { _ => fail AiError.Storage }
     let .Some(reservation_id) = reserved.reservation_id else { fail AiError.QuotaDenied }
     let completion = try { complete(api_key, model, system_prompt(allowed.clone()), brief.trim(), MAX_OUTPUT_TOKENS)? } catch {
