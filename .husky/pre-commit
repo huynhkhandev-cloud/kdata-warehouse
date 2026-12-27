@@ -1,0 +1,11 @@
+set -e
+npx lint-staged
+if git diff --cached --name-only | grep -q '^api/'; then
+  node scripts/run-blood.mjs check
+  node scripts/run-blood.mjs test
+fi
+if git diff --cached --name-only | grep -qE '^(app|platform)/'; then
+  npm run lint:web
+  npm run typecheck:web
+fi
+npm run secrets:check
