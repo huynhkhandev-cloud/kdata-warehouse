@@ -48,6 +48,9 @@ pub const ROUTE_DELETE_DASHBOARD: u32 = 1307u32
 pub const ROUTE_DELETE_METRIC: u32 = 1308u32
 pub const ROUTE_RENAME_METRIC: u32 = 1309u32
 
+@derive(http.Query)
+pub struct PageQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
+
 @derive(std.Json)
 pub struct RenameMetricBody { pub name: str }
 
@@ -80,9 +83,20 @@ pub fn handle_analytics_request(req: http.Request) -> http.Response needs { sql.
             http.Response.json(201u16, MetricCreatedBody { id: id })
         },
         ROUTE_LIST_METRICS => {
+            let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+            let q = try { http.parse_query<PageQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+                http.QueryError.MalformedQuery { .. } => return bad,
+                http.QueryError.MissingField { .. } => return bad,
+                http.QueryError.DuplicateField { .. } => return bad,
+                http.QueryError.InvalidField { .. } => return bad,
+            }
             let rows = try { list_workspace_metrics(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
             let items: Vec<MetricBody> = []
-            for r in rows { items.push(MetricBody { id: r.id.clone(), name: r.name.clone(), dataset_id: r.dataset_id.clone(), aggregation: r.aggregation.clone() }) }
+            let at: i64 = 0
+            for r in rows {
+                if kernel.in_page(at, q.limit, q.offset) { items.push(MetricBody { id: r.id.clone(), name: r.name.clone(), dataset_id: r.dataset_id.clone(), aggregation: r.aggregation.clone() }) }
+                at = at + 1
+            }
             http.Response.json(200u16, MetricListBody { metrics: items })
         },
         ROUTE_COMPUTE_METRIC => {

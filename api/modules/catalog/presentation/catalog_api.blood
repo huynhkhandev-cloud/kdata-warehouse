@@ -21,6 +21,9 @@ pub const ROUTE_LIST_DATASETS: u32 = 701u32
 pub const ROUTE_READ_DATASET: u32 = 702u32
 pub const ROUTE_UPDATE_DATASET: u32 = 703u32
 
+@derive(http.Query)
+pub struct PageQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
+
 @derive(std.Json)
 pub struct UpdateDatasetBody { pub name: str, pub description: str }
 
@@ -55,9 +58,20 @@ pub fn handle_catalog_request(req: http.Request) -> http.Response needs { sql.Db
             http.Response.json(201u16, DatasetCreatedBody { id: id })
         },
         ROUTE_LIST_DATASETS => {
+            let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+            let q = try { http.parse_query<PageQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+                http.QueryError.MalformedQuery { .. } => return bad,
+                http.QueryError.MissingField { .. } => return bad,
+                http.QueryError.DuplicateField { .. } => return bad,
+                http.QueryError.InvalidField { .. } => return bad,
+            }
             let rows = try { list_workspace_datasets(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
             let items: Vec<DatasetBody> = []
-            for r in rows { items.push(DatasetBody { id: r.id.clone(), name: r.name.clone(), description: r.description.clone() }) }
+            let at: i64 = 0
+            for r in rows {
+                if kernel.in_page(at, q.limit, q.offset) { items.push(DatasetBody { id: r.id.clone(), name: r.name.clone(), description: r.description.clone() }) }
+                at = at + 1
+            }
             http.Response.json(200u16, DatasetListBody { datasets: items })
         },
         ROUTE_READ_DATASET => {

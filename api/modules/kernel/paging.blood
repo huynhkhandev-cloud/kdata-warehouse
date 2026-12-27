@@ -1,0 +1,12 @@
+namespace kernel;
+
+pub const MAX_PAGE_SIZE: i64 = 200
+
+/// Whether the item at `index` (counted from 0) falls in the page described by `limit` and
+/// `offset`. A limit below 1 reads as 1 and above MAX_PAGE_SIZE as MAX_PAGE_SIZE; a negative
+/// offset reads as 0. For lists small enough to be sliced after they are read.
+pub fn in_page(index: i64, limit: i64, offset: i64) -> bool {
+    let size = if limit < 1 { 1 } else if limit > MAX_PAGE_SIZE { MAX_PAGE_SIZE } else { limit }
+    let start = if offset < 0 { 0 } else { offset }
+    index >= start && index < start + size
+}

@@ -1,0 +1,9 @@
+namespace kernel;
+
+test "a page holds limit items from offset, clamped to sane bounds" {
+    assert in_page(0, 2, 0) && in_page(1, 2, 0) && !in_page(2, 2, 0)
+    assert !in_page(1, 2, 2) && in_page(2, 2, 2) && in_page(3, 2, 2) && !in_page(4, 2, 2)
+    assert in_page(0, 0, 0) && !in_page(1, 0, 0)
+    assert in_page(0, -5, -3) && !in_page(1, -5, -3)
+    assert in_page(199, 1000, 0) && !in_page(200, 1000, 0)
+}
