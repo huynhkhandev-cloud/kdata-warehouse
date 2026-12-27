@@ -31,6 +31,7 @@ test "a run copies rows into the target dataset, succeeds once, and a stepless r
             assert execute_pipeline_run(bare_run.clone()) == ExecutionResult.Failed
             let .Some(record) = find_run(bare_run.clone())? else { fail PipelineError.Internal }
             assert record.state == "failed"
+            assert record.failure_reason == "no_copy_step"
             let listed = list_pipeline_runs(ws, owner, bare)?
             assert listed[0].failure_reason == "no_copy_step"
 

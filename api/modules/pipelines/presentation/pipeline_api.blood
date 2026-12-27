@@ -22,7 +22,7 @@ pub struct RunLine { pub id: str, pub state: str, pub created_at: str, pub failu
 pub struct RunListBody { pub runs: Vec<RunLine> }
 
 @derive(std.Json)
-pub struct RunStateBody { pub id: str, pub pipeline_id: str, pub state: str }
+pub struct RunStateBody { pub id: str, pub pipeline_id: str, pub state: str, pub failure_reason: str }
 
 @derive(std.Json)
 pub struct IdBody { pub id: str }
@@ -96,7 +96,7 @@ pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.D
         ROUTE_READ_RUN => {
             let .Some(run_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
             let run = try { read_pipeline_run(workspace_id, caller.user_id, run_id)? } catch { e => return error_response(e) }
-            http.Response.json(200u16, RunStateBody { id: run.id.clone(), pipeline_id: run.pipeline_id.clone(), state: run.state.clone() })
+            http.Response.json(200u16, RunStateBody { id: run.id.clone(), pipeline_id: run.pipeline_id.clone(), state: run.state.clone(), failure_reason: run.failure_reason.clone() })
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
