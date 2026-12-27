@@ -1,0 +1,18 @@
+namespace pipelines;
+
+pub fn create_pipeline(workspace_id: str, actor_id: str, raw_name: str, source_id: str) -> str needs { sql.Db, std.sys.Random } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    let name = raw_name.trim()
+    if name.len() == 0 || name.len() > 120 { fail PipelineError.InvalidName }
+    let id = kernel.new_identifier() catch { _ => fail PipelineError.Internal }
+    insert_pipeline(id.clone(), workspace_id.clone(), name.clone(), source_id, actor_id.clone()) catch {
+        sql.Error.UniqueViolation => fail PipelineError.InvalidName,
+        _ => fail PipelineError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "pipeline.create", target: id.clone(), detail: name.clone() }) catch { _ => fail PipelineError.Storage }
+    id
+}

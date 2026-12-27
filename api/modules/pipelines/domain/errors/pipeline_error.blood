@@ -1,0 +1,16 @@
+namespace pipelines;
+
+@derive(Copy, Eq, Show)
+pub enum PipelineError { InvalidName, Forbidden, NotFound, QuotaDenied, InvalidTransition, Storage, Internal }
+
+pub fn pipeline_http_status(e: PipelineError) -> u16 {
+    match e {
+        PipelineError.InvalidName => 422u16,
+        PipelineError.Forbidden => 403u16,
+        PipelineError.NotFound => 404u16,
+        PipelineError.QuotaDenied => 429u16,
+        PipelineError.InvalidTransition => 409u16,
+        PipelineError.Storage => 503u16,
+        PipelineError.Internal => 500u16,
+    }
+}

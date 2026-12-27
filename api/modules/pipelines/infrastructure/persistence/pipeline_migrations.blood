@@ -1,0 +1,30 @@
+namespace pipelines;
+
+const MIGRATION_PIPELINES: str = r#"
+CREATE SCHEMA IF NOT EXISTS pipelines;
+CREATE TABLE pipelines.pipelines (
+    id            text PRIMARY KEY,
+    workspace_id  text NOT NULL,
+    name          text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    source_id     text NOT NULL,
+    created_by    text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX pipelines_workspace_name_key ON pipelines.pipelines (workspace_id, name);
+CREATE TABLE pipelines.runs (
+    id               text PRIMARY KEY,
+    pipeline_id      text NOT NULL REFERENCES pipelines.pipelines (id),
+    workspace_id     text NOT NULL,
+    state            text NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+    reservation_id   text NOT NULL,
+    idempotency_key  text NOT NULL,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    finished_at      timestamptz
+);
+CREATE UNIQUE INDEX runs_idempotency_key ON pipelines.runs (workspace_id, idempotency_key);
+CREATE INDEX runs_pipeline_time_idx ON pipelines.runs (pipeline_id, created_at DESC);
+"#
+
+pub fn pipeline_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122718, name: "pipelines_create_pipelines_and_runs", up: MIGRATION_PIPELINES.clone() }]
+}

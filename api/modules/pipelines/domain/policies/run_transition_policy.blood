@@ -1,0 +1,11 @@
+namespace pipelines;
+
+/// The only legal moves of a run: queued -> running -> succeeded|failed, and queued|running -> cancelled.
+/// Terminal states never change, so a late or repeated worker message cannot rewrite history.
+pub fn can_transition(from: RunState, to: RunState) -> bool {
+    match from {
+        RunState.Queued => to == RunState.Running || to == RunState.Cancelled,
+        RunState.Running => to == RunState.Succeeded || to == RunState.Failed || to == RunState.Cancelled,
+        _ => false,
+    }
+}

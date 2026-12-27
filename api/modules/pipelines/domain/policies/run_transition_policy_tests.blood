@@ -1,0 +1,15 @@
+namespace pipelines;
+
+test "runs move forward only" {
+    assert can_transition(RunState.Queued, RunState.Running)
+    assert can_transition(RunState.Running, RunState.Succeeded)
+    assert can_transition(RunState.Running, RunState.Failed)
+    assert can_transition(RunState.Queued, RunState.Cancelled)
+}
+
+test "terminal and backward moves are refused" {
+    assert !can_transition(RunState.Succeeded, RunState.Running)
+    assert !can_transition(RunState.Failed, RunState.Succeeded)
+    assert !can_transition(RunState.Running, RunState.Queued)
+    assert !can_transition(RunState.Queued, RunState.Succeeded)
+}

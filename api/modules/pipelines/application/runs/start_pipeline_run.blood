@@ -1,0 +1,40 @@
+namespace pipelines;
+
+pub const RUN_QUOTA_DIMENSION: str = "pipelines.runs:monthly"
+pub const RUN_JOB_KIND: str = "pipeline.run"
+
+fn start_in_transaction(workspace_id: str, actor_id: str, pipeline_id: str, idempotency_key: str) -> str needs { sql.Db, std.sys.Random } fails { PipelineError, sql.Error } {
+    if find_run_by_key(workspace_id, idempotency_key)? is .Some(existing) { return existing.id.clone() }
+    let found = find_pipeline(workspace_id, pipeline_id)?
+    let .Some(_) = found else { fail PipelineError.NotFound }
+    let reserved = quotas.reserve_quota(quotas.ReservationRequest {
+        workspace_id: workspace_id.clone(), dimension_key: RUN_QUOTA_DIMENSION, amount: 1,
+        idempotency_key: "run:${idempotency_key}", feature_entitled: true, subscription_active: true, warning_percent: 80,
+    }) catch { _ => fail PipelineError.Storage }
+    let .Some(reservation_id) = reserved.reservation_id else { fail PipelineError.QuotaDenied }
+    let id = kernel.new_identifier() catch { _ => fail PipelineError.Internal }
+    insert_run(id.clone(), pipeline_id.clone(), workspace_id.clone(), reservation_id, idempotency_key.clone())?
+    let _ = outbox.enqueue_job(RUN_JOB_KIND, id.clone(), id.clone()) catch { _ => fail PipelineError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "pipeline.run.start", target: id.clone(), detail: "queued" }) catch { _ => fail PipelineError.Storage }
+    id
+}
+
+/// Queues a run: checks permission, reserves one monthly run, stores it and enqueues the job
+/// in one transaction. The same idempotency key returns the same run and reserves nothing more.
+pub fn start_pipeline_run(workspace_id: str, actor_id: str, pipeline_id: str, idempotency_key: str) -> str needs { sql.Db, std.sys.Random } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> str {
+            provide { sql.InTx(tx.id()) } { start_in_transaction(workspace_id.clone(), actor_id.clone(), pipeline_id.clone(), idempotency_key.clone())? }
+        })?
+    } catch {
+        PipelineError.NotFound => fail PipelineError.NotFound,
+        PipelineError.QuotaDenied => fail PipelineError.QuotaDenied,
+        PipelineError.Internal => fail PipelineError.Internal,
+        _ => fail PipelineError.Storage,
+    }
+}

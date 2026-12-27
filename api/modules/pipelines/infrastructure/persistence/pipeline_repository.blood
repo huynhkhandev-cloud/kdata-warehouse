@@ -1,0 +1,33 @@
+namespace pipelines;
+
+@derive(sql.Row)
+pub struct PipelineRecord { pub id: str, pub workspace_id: str, pub name: str, pub source_id: str }
+
+@derive(sql.Row)
+pub struct RunRecord { pub id: str, pub pipeline_id: str, pub workspace_id: str, pub state: str, pub reservation_id: str }
+
+pub fn insert_pipeline(id: str, workspace_id: str, name: str, source_id: str, created_by: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO pipelines.pipelines (id, workspace_id, name, source_id, created_by) VALUES ($id, $workspace_id, $name, $source_id, $created_by)".exec()?
+}
+
+pub fn find_pipeline(workspace_id: str, id: str) -> Option<PipelineRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, workspace_id, name, source_id FROM pipelines.pipelines WHERE workspace_id = $workspace_id AND id = $id".query_opt<PipelineRecord>()?
+}
+
+pub fn find_run_by_key(workspace_id: str, idempotency_key: str) -> Option<RunRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, pipeline_id, workspace_id, state, reservation_id FROM pipelines.runs WHERE workspace_id = $workspace_id AND idempotency_key = $idempotency_key".query_opt<RunRecord>()?
+}
+
+pub fn find_run(id: str) -> Option<RunRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, pipeline_id, workspace_id, state, reservation_id FROM pipelines.runs WHERE id = $id".query_opt<RunRecord>()?
+}
+
+pub fn insert_run(id: str, pipeline_id: str, workspace_id: str, reservation_id: str, idempotency_key: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO pipelines.runs (id, pipeline_id, workspace_id, state, reservation_id, idempotency_key) VALUES ($id, $pipeline_id, $workspace_id, 'queued', $reservation_id, $idempotency_key)".exec()?
+}
+
+/// Compare-and-set on the current state: returns whether this caller made the move.
+pub fn move_run(id: str, from_state: str, to_state: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE pipelines.runs SET state = $to_state, finished_at = CASE WHEN $to_state IN ('succeeded', 'failed', 'cancelled') THEN now() ELSE finished_at END WHERE id = $id AND state = $from_state".exec()?
+    changed == 1
+}

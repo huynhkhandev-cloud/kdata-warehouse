@@ -1,0 +1,36 @@
+namespace pipelines;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "runs reserve quota, are idempotent, advance legally and settle quota" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Pipes", "pipes-${tag}")?
+            // Workspace creation provisioned the Free bucket; shrink it so the limit is reachable.
+            let _ = sql"UPDATE quotas.resource_buckets SET allowance = 2 WHERE workspace_id = $ws AND dimension_key = $RUN_QUOTA_DIMENSION".exec()?
+            let pipeline = create_pipeline(ws, owner, "Nightly", "source-1")?
+
+            let run1 = start_pipeline_run(ws, owner, pipeline, "r1")?
+            assert start_pipeline_run(ws, owner, pipeline, "r1")? == run1
+            let run2 = start_pipeline_run(ws, owner, pipeline, "r2")?
+            let third = try { let _ = start_pipeline_run(ws, owner, pipeline, "r3")?; PipelineError.Internal } catch { e => e }
+            assert third == PipelineError.QuotaDenied
+
+            advance_pipeline_run(run1.clone(), RunState.Queued, RunState.Running)?
+            advance_pipeline_run(run1.clone(), RunState.Running, RunState.Succeeded)?
+            let again = try { advance_pipeline_run(run1.clone(), RunState.Running, RunState.Succeeded)?; PipelineError.Internal } catch { e => e }
+            assert again == PipelineError.InvalidTransition
+
+            advance_pipeline_run(run2.clone(), RunState.Queued, RunState.Cancelled)?
+            // run2 was cancelled and gave its unit back, so one more run fits.
+            let run4 = start_pipeline_run(ws, owner, pipeline, "r4")?
+            assert run4 != run1
+
+            let outsider = try { let _ = start_pipeline_run(ws, "nobody", pipeline, "x")?; PipelineError.Internal } catch { e => e }
+            assert outsider == PipelineError.NotFound
+        }
+    }
+}

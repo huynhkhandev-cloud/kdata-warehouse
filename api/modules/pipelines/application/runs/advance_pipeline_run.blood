@@ -1,0 +1,18 @@
+namespace pipelines;
+
+/// Moves a run along its lifecycle and settles its quota: success commits the reserved run,
+/// failure or cancellation releases it. Only the caller that wins the compare-and-set settles
+/// quota, so repeated or late messages are harmless.
+pub fn advance_pipeline_run(run_id: str, from_state: RunState, to_state: RunState) -> () needs { sql.Db, std.sys.Random } fails { PipelineError } {
+    if !can_transition(from_state, to_state) { fail PipelineError.InvalidTransition }
+    let run = find_run(run_id.clone()) catch { _ => fail PipelineError.Storage }
+    let .Some(record) = run else { fail PipelineError.NotFound }
+    let moved = move_run(run_id, run_state_name(from_state), run_state_name(to_state)) catch { _ => fail PipelineError.Storage }
+    if !moved { fail PipelineError.InvalidTransition }
+    if to_state == RunState.Succeeded {
+        quotas.commit_reservation(record.reservation_id.clone(), record.workspace_id.clone(), RUN_QUOTA_DIMENSION, 1) catch { _ => fail PipelineError.Storage }
+    }
+    if to_state == RunState.Failed || to_state == RunState.Cancelled {
+        quotas.release_reservation(record.reservation_id.clone(), record.workspace_id.clone(), RUN_QUOTA_DIMENSION) catch { _ => fail PipelineError.Storage }
+    }
+}

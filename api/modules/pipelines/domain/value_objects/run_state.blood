@@ -1,0 +1,18 @@
+namespace pipelines;
+
+@derive(Copy, Eq, Show)
+pub enum RunState { Queued, Running, Succeeded, Failed, Cancelled }
+
+pub fn run_state_name(s: RunState) -> str {
+    match s {
+        RunState.Queued => "queued",
+        RunState.Running => "running",
+        RunState.Succeeded => "succeeded",
+        RunState.Failed => "failed",
+        RunState.Cancelled => "cancelled",
+    }
+}
+
+pub fn is_terminal(s: RunState) -> bool {
+    s == RunState.Succeeded || s == RunState.Failed || s == RunState.Cancelled
+}
