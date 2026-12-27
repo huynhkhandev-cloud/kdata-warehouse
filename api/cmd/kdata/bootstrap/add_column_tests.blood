@@ -1,0 +1,46 @@
+namespace kdata;
+
+test "a column is appended to an empty, unused dataset and refused otherwise" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let viewer = "viewer-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Col", "col-${tag}")?
+            workspaces.add_member(ws.clone(), owner.clone(), viewer.clone(), "viewer")?
+            let one: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "id", type_name: "text", sensitive: false }]
+            let ds = catalog.define_dataset(ws.clone(), owner.clone(), "grow", "", one.clone())?
+            add_dataset_column(ws.clone(), owner.clone(), ds.clone(), " Amount ", "decimal", true)?
+            let detail = catalog.read_workspace_dataset(ws.clone(), owner.clone(), ds.clone())?
+            assert detail.columns.len() == 2 && detail.columns[1].name == "amount" && detail.columns[1].sensitive
+
+            let dup = try { add_dataset_column(ws.clone(), owner.clone(), ds.clone(), "amount", "text", false)?; AddColumnError.Storage } catch { e => e }
+            assert dup == AddColumnError.DuplicateColumn
+            let bad_name = try { add_dataset_column(ws.clone(), owner.clone(), ds.clone(), "9x", "text", false)?; AddColumnError.Storage } catch { e => e }
+            assert bad_name == AddColumnError.InvalidColumn
+            let bad_type = try { add_dataset_column(ws.clone(), owner.clone(), ds.clone(), "extra", "blob", false)?; AddColumnError.Storage } catch { e => e }
+            assert bad_type == AddColumnError.InvalidColumn
+            let by_viewer = try { add_dataset_column(ws.clone(), viewer.clone(), ds.clone(), "extra", "text", false)?; AddColumnError.Storage } catch { e => e }
+            assert by_viewer == AddColumnError.Forbidden
+            let missing = try { add_dataset_column(ws.clone(), owner.clone(), "nope", "extra", "text", false)?; AddColumnError.Storage } catch { e => e }
+            assert missing == AddColumnError.NotFound
+
+            let loaded = catalog.define_dataset(ws.clone(), owner.clone(), "loaded", "", one.clone())?
+            let _ = warehouse.load_rows(ws.clone(), owner.clone(), loaded.clone(), [warehouse.RowInput { cells: ["1"] }])?
+            let has_rows = try { add_dataset_column(ws.clone(), owner.clone(), loaded.clone(), "extra", "text", false)?; AddColumnError.Storage } catch { e => e }
+            assert has_rows == AddColumnError.HasRows
+
+            let src = catalog.define_dataset(ws.clone(), owner.clone(), "src", "", one.clone())?
+            let dst = catalog.define_dataset(ws.clone(), owner.clone(), "dst", "", one)?
+            let pipe = pipelines.create_pipeline(ws.clone(), owner.clone(), "p", "internal")?
+            pipelines.set_copy_step(ws.clone(), owner.clone(), pipe, src.clone(), dst)?
+            let in_step = try { add_dataset_column(ws.clone(), owner.clone(), src, "extra", "text", false)?; AddColumnError.Storage } catch { e => e }
+            assert in_step == AddColumnError.InUse
+
+            let logged = false
+            for e in audit.list_events_for_reader(ws.clone(), 100)? { if e.action == "dataset.column.add" && e.detail == "amount" { logged = true } }
+            assert logged
+        }
+    }
+}

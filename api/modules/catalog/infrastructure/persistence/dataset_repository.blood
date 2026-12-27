@@ -39,3 +39,8 @@ pub fn update_dataset_details(workspace_id: str, dataset_id: str, name: str, des
     let n = sql"UPDATE catalog.datasets SET name = $name, description = $description WHERE workspace_id = $workspace_id AND id = $dataset_id".exec()?
     n > 0
 }
+
+/// Appends a column after the existing ones (position = current column count).
+pub fn append_column(dataset_id: str, name: str, type_name: str, sensitive: bool) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO catalog.columns (dataset_id, position, name, type, sensitive) SELECT $dataset_id, count(*)::int, $name, $type_name, $sensitive FROM catalog.columns WHERE dataset_id = $dataset_id".exec()?
+}

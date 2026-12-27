@@ -22,6 +22,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         register_payment_history_route(mut b)?
         register_usage_overview_route(mut b)?
         register_delete_dataset_route(mut b)?
+        register_add_column_route(mut b)?
         register_billing_overview_routes(mut b)?
         register_provider_types_route(mut b)?
         register_entitlements_route(mut b)?
@@ -47,6 +48,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if route == ROUTE_PAYMENT_HISTORY { return handle_payment_history(req) }
         if route == ROUTE_USAGE_OVERVIEW { return handle_usage_overview(req) }
         if route == ROUTE_DELETE_DATASET { return handle_delete_dataset(req) }
+        if route == ROUTE_ADD_COLUMN { return handle_add_column(req) }
         if route == ROUTE_LIST_PLANS { return handle_list_plans(req) }
         if route == ROUTE_PROVIDER_TYPES { return handle_provider_types(req) }
         if route == ROUTE_ENTITLEMENTS { return handle_entitlements(req) }

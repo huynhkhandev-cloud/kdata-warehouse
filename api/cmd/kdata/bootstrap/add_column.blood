@@ -1,0 +1,55 @@
+namespace kdata;
+
+pub const ROUTE_ADD_COLUMN: u32 = 1213u32
+
+@derive(std.Json)
+pub struct AddColumnBody { pub name: str, pub type_name: str, pub sensitive: bool }
+
+@derive(Copy, Eq, Show)
+pub enum AddColumnError { Forbidden, NotFound, InvalidColumn, DuplicateColumn, HasRows, InUse, Storage }
+
+pub fn register_add_column_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/datasets/{dataset}/columns", ROUTE_ADD_COLUMN)?
+}
+
+/// Appends a column to a dataset. Editors and above. Rows store their cells by position, so a
+/// column can only be added while the dataset has no rows [R]; a dataset that a pipeline copy
+/// step uses is refused too, because a copy step needs equal column counts on both sides.
+/// Metrics refer to columns by position, so appending never moves them.
+pub fn add_dataset_column(workspace_id: str, actor_id: str, dataset_id: str, raw_name: str, type_name: str, sensitive: bool) -> () needs { sql.Db, std.sys.Random } fails { AddColumnError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail AddColumnError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail AddColumnError.NotFound,
+        _ => fail AddColumnError.Storage,
+    }
+    let known = catalog.dataset_exists(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
+    if !known { fail AddColumnError.NotFound }
+    let name = catalog.validate_identifier(raw_name) catch { _ => fail AddColumnError.InvalidColumn }
+    let parsed = catalog.parse_column_type(type_name) catch { _ => fail AddColumnError.InvalidColumn }
+    let rows = warehouse.count_rows(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
+    if rows > 0 { fail AddColumnError.HasRows }
+    let in_step = pipelines.dataset_is_in_copy_step(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
+    if in_step { fail AddColumnError.InUse }
+    catalog.append_column(dataset_id.clone(), name.clone(), catalog.column_type_name(parsed), sensitive) catch {
+        sql.Error.UniqueViolation => fail AddColumnError.DuplicateColumn,
+        _ => fail AddColumnError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.column.add", target: dataset_id.clone(), detail: name.clone() }) catch { _ => fail AddColumnError.Storage }
+}
+
+pub fn handle_add_column(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return http.Response.error_json(404u16, "not_found", "route not found") }
+    let .Some(dataset_id) = req.param(1) else { return http.Response.error_json(404u16, "not_found", "route not found") }
+    let body = try { req.json<AddColumnBody>()? } catch { http.Answered { answer } => return answer }
+    try { add_dataset_column(workspace_id, caller.user_id, dataset_id, body.name, body.type_name, body.sensitive)? } catch {
+        AddColumnError.Forbidden => return http.Response.error_json(403u16, "forbidden", "column request failed"),
+        AddColumnError.NotFound => return http.Response.error_json(404u16, "not_found", "column request failed"),
+        AddColumnError.InvalidColumn => return http.Response.error_json(422u16, "invalid_column", "column name or type is invalid"),
+        AddColumnError.DuplicateColumn => return http.Response.error_json(409u16, "duplicate_column", "column already exists"),
+        AddColumnError.HasRows => return http.Response.error_json(409u16, "dataset_has_rows", "columns can only be added to an empty dataset"),
+        AddColumnError.InUse => return http.Response.error_json(409u16, "dataset_in_use", "dataset is used by a pipeline"),
+        AddColumnError.Storage => return http.Response.error_json(503u16, "unavailable", "column request failed"),
+    }
+    http.Response.no_content()
+}
