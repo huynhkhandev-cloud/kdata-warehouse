@@ -27,6 +27,7 @@ pub const ROUTE_SAVE_TEMPLATE: u32 = 904u32
 pub const ROUTE_READ_TEMPLATE: u32 = 905u32
 pub const ROUTE_READ_PROVIDER: u32 = 906u32
 pub const ROUTE_CONFIGURE_CLOUDFLARE: u32 = 907u32
+pub const ROUTE_RESET_TEMPLATE: u32 = 908u32
 
 pub fn register_email_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/emails", ROUTE_SEND_EMAIL)?
@@ -37,6 +38,7 @@ pub fn register_email_routes(mut b: http.RouterBuilder) fails { http.RouteConfli
     b.add(.Get, "/v1/workspaces/{id}/emails", ROUTE_LIST_DELIVERIES)?
     b.add(.Put, "/v1/workspaces/{id}/email-templates/{key}", ROUTE_SAVE_TEMPLATE)?
     b.add(.Get, "/v1/workspaces/{id}/email-templates/{key}", ROUTE_READ_TEMPLATE)?
+    b.add(.Delete, "/v1/workspaces/{id}/email-templates/{key}", ROUTE_RESET_TEMPLATE)?
 }
 
 @derive(std.Json)
@@ -79,6 +81,11 @@ pub fn handle_email_request(req: http.Request, master_key: [u8]) -> http.Respons
         let body = try { req.json<TemplateBody>()? } catch { http.Answered { answer } => return answer }
         if body.subject.len() > 300 || body.html.len() > 50000 || body.text.len() > 50000 { return error_response(EmailError.MalformedTemplate) }
         try { save_workspace_template(workspace_id, caller.user_id, template_key, body.subject, body.html, body.text, template_variable_registry())? } catch { e => return error_response(e) }
+        return http.Response.no_content()
+    }
+    if req.route_id() == ROUTE_RESET_TEMPLATE {
+        let .Some(template_key) = req.param(1) else { return error_response(EmailError.TemplateNotFound) }
+        try { reset_workspace_template(workspace_id, caller.user_id, template_key)? } catch { e => return error_response(e) }
         return http.Response.no_content()
     }
     if req.route_id() == ROUTE_READ_TEMPLATE {

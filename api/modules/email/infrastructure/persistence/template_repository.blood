@@ -12,3 +12,9 @@ pub fn find_effective_template(workspace_id: str, template_key: str) -> Option<T
 pub fn upsert_workspace_template(id: str, workspace_id: str, template_key: str, subject_tpl: str, html_tpl: str, text_tpl: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO email.templates (id, workspace_id, template_key, subject_tpl, html_tpl, text_tpl) VALUES ($id, $workspace_id, $template_key, $subject_tpl, $html_tpl, $text_tpl) ON CONFLICT (workspace_id, template_key) WHERE workspace_id IS NOT NULL DO UPDATE SET subject_tpl = EXCLUDED.subject_tpl, html_tpl = EXCLUDED.html_tpl, text_tpl = EXCLUDED.text_tpl".exec()?
 }
+
+/// Removes the workspace's own template for the key so the system default applies again.
+pub fn delete_workspace_template(workspace_id: str, template_key: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"DELETE FROM email.templates WHERE workspace_id = $workspace_id AND template_key = $template_key".exec()?
+    changed == 1
+}

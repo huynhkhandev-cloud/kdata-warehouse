@@ -73,6 +73,14 @@ test "a member's template is saved, read back and used; others cannot read or wr
             assert missing == EmailError.TemplateNotFound
             let bad = try { save_workspace_template(ws.clone(), owner.clone(), "greet", "{{secret.thing}}", "x", "x", allowed)?; EmailError.Internal } catch { e => e }
             assert bad == EmailError.MissingVariable
+
+            reset_workspace_template(ws.clone(), owner.clone(), "greet")?
+            let gone = try { let _ = read_effective_template(ws.clone(), owner.clone(), "greet")?; EmailError.Internal } catch { e => e }
+            assert gone == EmailError.TemplateNotFound
+            let again = try { reset_workspace_template(ws.clone(), owner.clone(), "greet")?; EmailError.Internal } catch { e => e }
+            assert again == EmailError.TemplateNotFound
+            let outsider_reset = try { reset_workspace_template(ws.clone(), "nobody", "greet")?; EmailError.Internal } catch { e => e }
+            assert outsider_reset == EmailError.TemplateNotFound
         }
     }
 }

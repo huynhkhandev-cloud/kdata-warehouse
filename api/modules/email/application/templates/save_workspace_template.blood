@@ -45,3 +45,16 @@ pub fn save_workspace_template(workspace_id: str, actor_id: str, template_key: s
     upsert_workspace_template(id.clone(), workspace_id.clone(), template_key.clone(), subject, html, text) catch { _ => fail EmailError.Storage }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.template.save", target: template_key.clone(), detail: "" }) catch { _ => fail EmailError.Storage }
 }
+
+/// Drops the workspace's own template so the default for that key applies again. Editors and
+/// above; a key with no workspace template of its own is TemplateNotFound.
+pub fn reset_workspace_template(workspace_id: str, actor_id: str, template_key: str) -> () needs { sql.Db, std.sys.Random } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.Suppressed,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    let removed = delete_workspace_template(workspace_id.clone(), template_key.clone()) catch { _ => fail EmailError.Storage }
+    if !removed { fail EmailError.TemplateNotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.template.reset", target: template_key.clone(), detail: "" }) catch { _ => fail EmailError.Storage }
+}
