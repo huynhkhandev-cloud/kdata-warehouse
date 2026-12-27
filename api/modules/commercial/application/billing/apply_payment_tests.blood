@@ -25,3 +25,23 @@ test "a payment upgrades the plan once, and replays change nothing" {
         }
     }
 }
+
+test "payments list newest first even when received within one second" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let ws = "ws-${kernel.new_identifier()?}"
+            provision_free_subscription(ws.clone())?
+            let t1 = "tx-a-${kernel.new_identifier()?}"
+            let t2 = "tx-b-${kernel.new_identifier()?}"
+            let t3 = "tx-c-${kernel.new_identifier()?}"
+            let _ = apply_payment(PaymentNotice { transaction_id: t1.clone(), workspace_id: ws.clone(), plan_key: "pro", amount_minor: 1 })?
+            let _ = apply_payment(PaymentNotice { transaction_id: t2.clone(), workspace_id: ws.clone(), plan_key: "pro", amount_minor: 2 })?
+            let _ = apply_payment(PaymentNotice { transaction_id: t3.clone(), workspace_id: ws.clone(), plan_key: "pro", amount_minor: 3 })?
+            let listed = list_workspace_payments(ws.clone())?
+            assert listed.len() == 3
+            assert listed[0].transaction_id == t3 && listed[1].transaction_id == t2 && listed[2].transaction_id == t1
+        }
+    }
+}
+
