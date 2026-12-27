@@ -1,0 +1,50 @@
+namespace warehouse;
+
+/// Parses RFC 4180-style CSV: commas, CR/LF or LF rows, double-quoted fields with `""` escapes and
+/// embedded commas or newlines. Returns every record including the header. Blank lines are skipped.
+/// An unterminated quote makes the whole input invalid (empty result), never a partial parse.
+pub fn parse_csv(text: str) -> Vec<Vec<str>> {
+    let bytes = std.bytes.of_str(text).view_of()
+    let records: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell: Vec<u8> = []
+    let in_quotes = false
+    let row_has_content = false
+    let i: u64 = 0
+    let n = bytes.len()
+    while i < n {
+        let b = bytes[i]
+        if in_quotes {
+            if b == 34u8 {
+                if i + 1 < n && bytes[i + 1] == 34u8 { cell.push(34u8); i = i + 1 } else { in_quotes = false }
+            } else {
+                cell.push(b)
+            }
+        } else if b == 34u8 {
+            in_quotes = true
+            row_has_content = true
+        } else if b == 44u8 {
+            row.push(std.text.from_utf8_lossy(cell.view_of()))
+            cell = []
+            row_has_content = true
+        } else if b == 10u8 || b == 13u8 {
+            if b == 13u8 && i + 1 < n && bytes[i + 1] == 10u8 { i = i + 1 }
+            if row_has_content || cell.len() > 0 {
+                row.push(std.text.from_utf8_lossy(cell.view_of()))
+                records.push(row.clone())
+            }
+            row = []
+            cell = []
+            row_has_content = false
+        } else {
+            cell.push(b)
+        }
+        i = i + 1
+    }
+    if in_quotes { return [] }
+    if row_has_content || cell.len() > 0 {
+        row.push(std.text.from_utf8_lossy(cell.view_of()))
+        records.push(row.clone())
+    }
+    records
+}

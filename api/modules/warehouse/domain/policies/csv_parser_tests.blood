@@ -1,0 +1,26 @@
+namespace warehouse;
+
+test "plain rows with CRLF and a trailing newline parse" {
+    let rows = parse_csv("item,amount\r\na,1\r\nb,2\r\n")
+    assert rows.len() == 3
+    assert rows[2][0] == "b"
+    assert rows[1][1] == "1"
+}
+
+test "quoted fields keep commas, quotes and newlines" {
+    let rows = parse_csv("name,note\n\"Lovelace, Ada\",\"said \"\"hi\"\"\nthen left\"\n")
+    assert rows.len() == 2
+    assert rows[1][0] == "Lovelace, Ada"
+    assert rows[1][1] == "said \"hi\"\nthen left"
+}
+
+test "empty cells are kept and blank lines skipped" {
+    let rows = parse_csv("a,b,c\n\n1,,3\n")
+    assert rows.len() == 2
+    assert rows[1][1] == ""
+    assert rows[1].len() == 3
+}
+
+test "an unterminated quote yields nothing" {
+    assert parse_csv("a,b\n\"oops,1\n").len() == 0
+}

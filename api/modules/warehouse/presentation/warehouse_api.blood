@@ -15,10 +15,12 @@ pub struct RowsBody { pub rows: Vec<RowBody> }
 /// Route ids 1000-1099 belong to the warehouse.
 pub const ROUTE_LOAD_ROWS: u32 = 1000u32
 pub const ROUTE_READ_ROWS: u32 = 1001u32
+pub const ROUTE_LOAD_CSV: u32 = 1002u32
 
 pub fn register_warehouse_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/datasets/{dataset}/rows", ROUTE_LOAD_ROWS)?
     b.add(.Get, "/v1/workspaces/{id}/datasets/{dataset}/rows", ROUTE_READ_ROWS)?
+    b.add(.Post, "/v1/workspaces/{id}/datasets/{dataset}/csv", ROUTE_LOAD_CSV)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 1000u32 && route_id < 1100u32 }
@@ -47,6 +49,16 @@ pub fn handle_warehouse_request(req: http.Request) -> http.Response needs { sql.
                 out.push(RowBody { cells: parsed.cells.clone() })
             }
             http.Response.json(200u16, RowsBody { rows: out })
+        },
+        ROUTE_LOAD_CSV => {
+            // The first CSV record is a header and is not loaded; every other record is validated
+            // against the dataset's columns by load_rows, so a bad file loads nothing.
+            let records = parse_csv(std.text.from_utf8_lossy(req.body_bytes()))
+            if records.len() < 2 { return error_response(WarehouseError.RowRejected) }
+            let rows: Vec<RowInput> = []
+            for i in 1..records.len() { rows.push(RowInput { cells: records[i].clone() }) }
+            let n = try { load_rows(workspace_id, caller.user_id, dataset_id, rows)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, LoadedBody { loaded: n })
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
