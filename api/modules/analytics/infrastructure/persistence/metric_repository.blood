@@ -30,3 +30,21 @@ pub fn compute_aggregate(workspace_id: str, dataset_id: str, aggregation: str, c
     }
     sql"SELECT COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
 }
+
+@derive(sql.Row)
+pub struct GroupedValue { pub group_key: str, pub value: str }
+
+/// The same aggregation split by the text of another column, largest groups first and capped.
+/// Aggregation keyword and column positions are never taken from user text.
+pub fn compute_grouped(workspace_id: str, dataset_id: str, aggregation: str, column_index: i64, group_index: i64) -> Vec<GroupedValue> needs { sql.Db } fails { sql.Error } {
+    if aggregation == "count" {
+        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, count(*)::text AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 100".query_as<GroupedValue>()?
+    }
+    if aggregation == "sum" {
+        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 0)::text AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric) DESC NULLS LAST, 1 LIMIT 100".query_as<GroupedValue>()?
+    }
+    if aggregation == "min" {
+        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
+    }
+    sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
+}

@@ -45,3 +45,17 @@ pub fn compute_metric(workspace_id: str, actor_id: str, metric_id: str) -> str n
     let .Some(metric) = found else { fail AnalyticsError.NotFound }
     compute_aggregate(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index) catch { _ => fail AnalyticsError.Storage }
 }
+
+/// Breaks a metric down by the values of another text column of the same dataset.
+pub fn compute_metric_breakdown(workspace_id: str, actor_id: str, metric_id: str, group_column: str) -> Vec<GroupedValue> needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace)?
+    let found = find_metric(workspace_id.clone(), metric_id) catch { _ => fail AnalyticsError.Storage }
+    let .Some(metric) = found else { fail AnalyticsError.NotFound }
+    let columns = catalog.list_columns(workspace_id.clone(), metric.dataset_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    let group_index: i64 = -1
+    for i in 0..columns.len() {
+        if columns[i].name == group_column && columns[i].type == "text" { group_index = i.to_i64() }
+    }
+    if group_index < 0 { fail AnalyticsError.InvalidMetric }
+    compute_grouped(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index, group_index) catch { _ => fail AnalyticsError.Storage }
+}
