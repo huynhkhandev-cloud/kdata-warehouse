@@ -23,6 +23,14 @@ test "rows are validated against the catalog, loaded atomically, and read back" 
             let read = read_dataset_rows(ws, owner, ds, 10)?
             assert read.len() == 2
 
+            let first = read_dataset_rows_page(ws, owner, ds, 1, 0)?
+            let second = read_dataset_rows_page(ws, owner, ds, 1, 1)?
+            let beyond = read_dataset_rows_page(ws, owner, ds, 1, 2)?
+            assert first.len() == 1 && second.len() == 1 && beyond.len() == 0
+            assert first[0].cells_json != second[0].cells_json
+            // Out-of-range paging values are clamped, not rejected.
+            assert read_dataset_rows_page(ws, owner, ds, 0, -5)?.len() == 1
+
             let missing = try { let _ = load_rows(ws, owner, "no-such-dataset", good)?; WarehouseError.Internal } catch { e => e }
             assert missing == WarehouseError.DatasetNotFound
             let stranger = try { let _ = read_dataset_rows(ws, "stranger", ds, 10)?; WarehouseError.Internal } catch { e => e }
