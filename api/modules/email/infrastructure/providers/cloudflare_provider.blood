@@ -1,0 +1,37 @@
+namespace email;
+
+/// Cloudflare's send API takes the same field names as the generic adapter does.
+@derive(std.Json)
+pub struct CloudflareMessage { pub from: str, pub to: str, pub subject: str, pub html: str, pub text: str }
+
+/// An account id is letters and digits only; anything else could change the request path.
+pub fn cloudflare_account_id_is_valid(account_id: str) -> bool {
+    if account_id.len() == 0 || account_id.len() > 64 { return false }
+    for b in std.bytes.of_str(account_id).view_of() {
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        if !ok { return false }
+    }
+    true
+}
+
+/// Sends through `POST /client/v4/accounts/{account_id}/email/sending/send` with the tenant's own
+/// API token (contract: docs/16-integrations/cloudflare-email.md, marked verified there). A 2xx
+/// only means Cloudflare accepted the message: it is not proof of delivery, and no delivery or
+/// bounce events are consumed. 429 and 5xx retry; other statuses (bad token, unverified sender)
+/// are permanent. This adapter has only been exercised against a stub.
+pub fn send_via_cloudflare(account_id: str, api_token: str, from: str, to: str, subject: str, html: str, text: str) -> ProviderResult needs { http.Client } {
+    if !cloudflare_account_id_is_valid(account_id.clone()) { return ProviderResult.PermanentFailure }
+    let message = CloudflareMessage { from: from.clone(), to: to.clone(), subject: subject.clone(), html: html.clone(), text: text.clone() }
+    let url = "https://api.cloudflare.com/client/v4/accounts/${account_id}/email/sending/send"
+    let request = try { http.ClientRequest.post(url).with_bearer(api_token)?.with_json(message) } catch {
+        http.InvalidHeader.EmptyName => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.BadNameByte { .. } => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.BadValueByte { .. } => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.EmptyBearerToken => return ProviderResult.PermanentFailure,
+    }
+    let response = try { http.Client.execute(request)? } catch {
+        http.ClientError.Request { .. } => return ProviderResult.TransientFailure,
+        http.ClientError.Response { .. } => return ProviderResult.TransientFailure,
+    }
+    classify_postmark_status(response.status)
+}

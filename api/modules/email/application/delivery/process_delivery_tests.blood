@@ -81,3 +81,41 @@ test "a generic http provider receives the message and its answer is classified"
     }
 }
 
+test "a cloudflare provider posts to its account path and statuses are classified" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Cf", "cf-${tag}")?
+            let key = [5u8; 32]
+            let _ = sql"UPDATE commercial.subscriptions SET plan_version_id = 'plan-pro-v1' WHERE workspace_id = $ws".exec()?
+            let bad_id = try { configure_cloudflare(key, ws.clone(), owner.clone(), "noreply@example.com", "acc/../x", "t")?; EmailError.Internal } catch { e => e }
+            assert bad_id == EmailError.MissingVariable
+            let no_token = try { configure_cloudflare(key, ws.clone(), owner.clone(), "noreply@example.com", "acc123", "  ")?; EmailError.Internal } catch { e => e }
+            assert no_token == EmailError.MissingVariable
+            configure_cloudflare(key, ws.clone(), owner.clone(), "noreply@example.com", "acc123", "token-placeholder")?
+
+            let first = send_email(welcome(ws.clone(), "c1"))?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_post("/client/v4/accounts/acc123/email/sending/send", 200, "{}")
+                assert process_delivery(key, first.clone()) == outbox.JobOutcome.Succeeded
+            }
+            let .Some(done) = find_delivery(first)? else { fail EmailError.Internal }
+            assert done.state == "sent"
+
+            let second = send_email(welcome(ws.clone(), "c2"))?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_post("/client/v4/accounts/acc123/email/sending/send", 403, "{}")
+                assert process_delivery(key, second) == outbox.JobOutcome.PermanentFailure
+            }
+            let third = send_email(welcome(ws.clone(), "c3"))?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_post("/client/v4/accounts/acc123/email/sending/send", 429, "{}")
+                assert process_delivery(key, third) == outbox.JobOutcome.RetryLater
+            }
+            assert read_provider_view(ws.clone(), owner.clone())?.provider_kind == "cloudflare"
+        }
+    }
+}
+

@@ -33,3 +33,20 @@ pub fn configure_http_provider(master_key: [u8], workspace_id: str, actor_id: st
     replace_provider_config(id.clone(), workspace_id.clone(), "http", endpoint, sender, sealed) catch { _ => fail EmailError.Storage }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.provider.configure", target: id.clone(), detail: "http" }) catch { _ => fail EmailError.Storage }
 }
+
+/// Stores a Cloudflare Email Service credential. The account id goes in the `endpoint` column
+/// (it is not secret), the API token is sealed. Same permissions and plan switch as the others.
+pub fn configure_cloudflare(master_key: [u8], workspace_id: str, actor_id: str, from_address: str, account_id: str, api_token: str) -> () needs { sql.Db, std.sys.Random } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.UpdateWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.Suppressed,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    if !commercial.workspace_has_feature(workspace_id.clone(), "email.custom_provider") { fail EmailError.Suppressed }
+    let sender = normalize_recipient(from_address) catch { _ => fail EmailError.InvalidRecipient }
+    if !cloudflare_account_id_is_valid(account_id.clone()) || api_token.trim().len() == 0 { fail EmailError.MissingVariable }
+    let id = kernel.new_identifier() catch { _ => fail EmailError.Internal }
+    let sealed = kernel.seal_secret(master_key, "${workspace_id}|${id}", api_token) catch { _ => fail EmailError.Internal }
+    replace_provider_config(id.clone(), workspace_id.clone(), "cloudflare", account_id, sender, sealed) catch { _ => fail EmailError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.provider.configure", target: id.clone(), detail: "cloudflare" }) catch { _ => fail EmailError.Storage }
+}
