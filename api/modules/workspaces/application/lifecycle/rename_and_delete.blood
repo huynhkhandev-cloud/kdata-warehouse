@@ -1,0 +1,19 @@
+namespace workspaces;
+
+/// Changes the display name. The slug never changes, so links built from it stay valid.
+pub fn rename_workspace_as(workspace_id: str, actor_id: str, raw_name: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
+    let _ = authorize_workspace_action(workspace_id.clone(), actor_id.clone(), WorkspacePermission.UpdateWorkspace)?
+    let name = raw_name.trim()
+    if name.len() == 0 || name.len() > 120 { fail WorkspaceError.InvalidName }
+    let changed = rename_workspace(workspace_id.clone(), name.clone()) catch { _ => fail WorkspaceError.Storage }
+    if !changed { fail WorkspaceError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "workspace.rename", target: workspace_id.clone(), detail: name.clone() }) catch { _ => fail WorkspaceError.Storage }
+}
+
+/// Soft-deletes the workspace; only the owner holds this permission. Its data is kept, it stops
+/// appearing in listings and counting against the owner's limit, and its slug stays reserved.
+pub fn delete_workspace_as(workspace_id: str, actor_id: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
+    let _ = authorize_workspace_action(workspace_id.clone(), actor_id.clone(), WorkspacePermission.DeleteWorkspace)?
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "workspace.delete", target: workspace_id.clone(), detail: "" }) catch { _ => fail WorkspaceError.Storage }
+    soft_delete_workspace(workspace_id) catch { _ => fail WorkspaceError.Storage }
+}

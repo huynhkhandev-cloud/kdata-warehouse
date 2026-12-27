@@ -8,7 +8,9 @@ pub fn insert_member(workspace_id: str, user_id: str, role: str) -> () needs { s
 }
 
 pub fn find_member_role(workspace_id: str, user_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT role FROM workspaces.members WHERE workspace_id = $workspace_id AND user_id = $user_id".scalar_opt<str>()?
+    // A soft-deleted workspace has no members as far as every caller is concerned, so every module
+    // that authorizes through this lookup stops serving it at once.
+    sql"SELECT m.role FROM workspaces.members m JOIN workspaces.workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = $workspace_id AND m.user_id = $user_id AND w.status <> 'soft_deleted'".scalar_opt<str>()?
 }
 
 pub fn list_members(workspace_id: str) -> Vec<MemberRecord> needs { sql.Db } fails { sql.Error } {

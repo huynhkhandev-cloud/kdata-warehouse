@@ -34,3 +34,8 @@ pub fn set_workspace_status(id: str, status: str) -> bool needs { sql.Db } fails
     let changed = sql"UPDATE workspaces.workspaces SET status = $status WHERE id = $id AND status <> 'soft_deleted'".exec()?
     changed == 1
 }
+
+pub fn rename_workspace(id: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE workspaces.workspaces SET name = $name WHERE id = $id AND status <> 'soft_deleted'".exec()?
+    changed == 1
+}

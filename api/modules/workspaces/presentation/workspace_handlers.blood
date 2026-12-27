@@ -53,6 +53,21 @@ fn remove_member_handler(req: http.Request) -> http.Response needs { sql.Db, std
     http.Response.no_content()
 }
 
+fn rename_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let body = try { req.json<RenameBody>()? } catch { http.Answered { answer } => return answer }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    try { rename_workspace_as(workspace_id, caller.user_id, body.name)? } catch { e => return error_response(e) }
+    http.Response.no_content()
+}
+
+fn delete_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    try { delete_workspace_as(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+    http.Response.no_content()
+}
+
 /// Dispatches a workspaces route. Handlers stay thin: authenticate, parse, one use case, map result.
 pub fn handle_workspace_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
     match req.route_id() {
@@ -62,6 +77,8 @@ pub fn handle_workspace_request(req: http.Request) -> http.Response needs { sql.
         ROUTE_LIST_MEMBERS => list_members_handler(req),
         ROUTE_CHANGE_ROLE => change_role_handler(req),
         ROUTE_REMOVE_MEMBER => remove_member_handler(req),
+        ROUTE_RENAME_WORKSPACE => rename_handler(req),
+        ROUTE_DELETE_WORKSPACE => delete_handler(req),
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
 }

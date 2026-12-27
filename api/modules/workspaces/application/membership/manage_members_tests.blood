@@ -28,6 +28,17 @@ test "roles change, members leave, and the owner can never be demoted or removed
 
             remove_member(ws.clone(), editor.clone(), editor.clone())?
             assert find_member_role(ws.clone(), editor.clone())? == .None
+
+            rename_workspace_as(ws.clone(), owner.clone(), "Renamed")?
+            let blank = try { rename_workspace_as(ws.clone(), owner.clone(), "  ")?; WorkspaceError.Internal } catch { e => e }
+            assert blank == WorkspaceError.InvalidName
+            add_member(ws.clone(), owner.clone(), editor.clone(), "admin")?
+            let admin_delete = try { delete_workspace_as(ws.clone(), editor.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert admin_delete == WorkspaceError.Forbidden
+            delete_workspace_as(ws.clone(), owner.clone())?
+            // A deleted workspace is gone for everyone, including every module that authorizes.
+            let after = try { let _ = list_workspace_members(ws.clone(), owner.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert after == WorkspaceError.NotFound
         }
     }
 }

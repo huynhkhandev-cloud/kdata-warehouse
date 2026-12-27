@@ -7,6 +7,8 @@ pub const ROUTE_ADD_MEMBER: u32 = 202u32
 pub const ROUTE_LIST_MEMBERS: u32 = 203u32
 pub const ROUTE_CHANGE_ROLE: u32 = 204u32
 pub const ROUTE_REMOVE_MEMBER: u32 = 205u32
+pub const ROUTE_RENAME_WORKSPACE: u32 = 206u32
+pub const ROUTE_DELETE_WORKSPACE: u32 = 207u32
 
 pub fn register_workspace_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces", ROUTE_CREATE_WORKSPACE)?
@@ -15,6 +17,8 @@ pub fn register_workspace_routes(mut b: http.RouterBuilder) fails { http.RouteCo
     b.add(.Get, "/v1/workspaces/{id}/members", ROUTE_LIST_MEMBERS)?
     b.add(.Put, "/v1/workspaces/{id}/members/{user}", ROUTE_CHANGE_ROLE)?
     b.add(.Delete, "/v1/workspaces/{id}/members/{user}", ROUTE_REMOVE_MEMBER)?
+    b.add(.Put, "/v1/workspaces/{id}", ROUTE_RENAME_WORKSPACE)?
+    b.add(.Delete, "/v1/workspaces/{id}", ROUTE_DELETE_WORKSPACE)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 200u32 && route_id < 300u32 }
