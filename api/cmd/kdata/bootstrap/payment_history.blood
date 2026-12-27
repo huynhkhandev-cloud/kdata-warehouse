@@ -21,7 +21,14 @@ pub fn handle_payment_history(req: http.Request) -> http.Response needs { sql.Db
     let allowed = try { workspaces.authorize_workspace_action(workspace_id.clone(), caller.user_id.clone(), workspaces.WorkspacePermission.ManageBilling)?; true } catch {
         workspaces.WorkspaceError.Forbidden => false,
         workspaces.WorkspaceError.NotFound => return http.Response.error_json(404u16, "not_found", "route not found"),
-        _ => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.InvalidName => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.InvalidSlug => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.SlugTaken => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.OwnershipLimitReached => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.AlreadyMember => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.InvalidRole => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.Storage => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
+        workspaces.WorkspaceError.Internal => return http.Response.error_json(503u16, "unavailable", "billing history is unavailable"),
     }
     if !allowed { return http.Response.error_json(403u16, "forbidden", "billing access required") }
     let rows = commercial.list_workspace_payments(workspace_id) ?? []
