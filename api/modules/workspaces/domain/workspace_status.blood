@@ -1,0 +1,16 @@
+namespace workspaces;
+
+/// Lifecycle state of a workspace as stored by the tenancy module.
+@derive(Copy, Eq)
+pub enum WorkspaceStatus { Provisioning, Active, Suspended, SoftDeleted }
+
+/// Whether a workspace in this state occupies one of its owner's ownership slots.
+/// Soft-deleted workspaces free the slot; every other state keeps it.
+pub fn counts_toward_ownership(status: WorkspaceStatus) -> bool {
+    match status {
+        WorkspaceStatus.Provisioning => true,
+        WorkspaceStatus.Active => true,
+        WorkspaceStatus.Suspended => true,
+        WorkspaceStatus.SoftDeleted => false,
+    }
+}

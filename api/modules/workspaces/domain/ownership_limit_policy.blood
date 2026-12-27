@@ -1,0 +1,24 @@
+namespace workspaces;
+
+/// Default maximum of owned workspaces per user. Real limits come from configuration
+/// or a per-user override; this value is only the platform fallback.
+pub const DEFAULT_OWNED_WORKSPACE_LIMIT: i64 = 3
+
+@derive(Copy, Eq)
+pub enum OwnershipDecision { Allowed, LimitReached }
+
+/// Counts the owner's workspaces that occupy an ownership slot.
+/// Membership in someone else's workspace is never passed in, so it can never count.
+pub fn owned_slots_in_use(statuses: [WorkspaceStatus]) -> i64 {
+    let used: i64 = 0
+    for s in statuses {
+        if counts_toward_ownership(s) { used = used + 1 }
+    }
+    used
+}
+
+/// Decides whether one more workspace may be created. Callers must hold the per-user
+/// lock so that the count and the insert are one atomic step.
+pub fn evaluate_ownership_limit(limit: i64, slots_in_use: i64) -> OwnershipDecision {
+    if slots_in_use < limit { OwnershipDecision.Allowed } else { OwnershipDecision.LimitReached }
+}

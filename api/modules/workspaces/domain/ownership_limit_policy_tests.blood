@@ -1,0 +1,32 @@
+namespace workspaces;
+
+test "a user below the limit may create another workspace" {
+    assert evaluate_ownership_limit(3, 2) == OwnershipDecision.Allowed
+}
+
+test "a user at the limit is refused" {
+    assert evaluate_ownership_limit(3, 3) == OwnershipDecision.LimitReached
+}
+
+test "a user above the limit after an override is lowered stays refused" {
+    assert evaluate_ownership_limit(2, 3) == OwnershipDecision.LimitReached
+}
+
+test "a limit of zero blocks creation" {
+    assert evaluate_ownership_limit(0, 0) == OwnershipDecision.LimitReached
+}
+
+test "provisioning, active and suspended workspaces occupy a slot" {
+    let owned = [WorkspaceStatus.Provisioning, WorkspaceStatus.Active, WorkspaceStatus.Suspended]
+    assert owned_slots_in_use(owned) == 3
+}
+
+test "soft-deleted workspaces free their slot" {
+    let owned = [WorkspaceStatus.Active, WorkspaceStatus.SoftDeleted, WorkspaceStatus.SoftDeleted]
+    assert owned_slots_in_use(owned) == 1
+    assert evaluate_ownership_limit(DEFAULT_OWNED_WORKSPACE_LIMIT, owned_slots_in_use(owned)) == OwnershipDecision.Allowed
+}
+
+test "the default limit is three" {
+    assert DEFAULT_OWNED_WORKSPACE_LIMIT == 3
+}

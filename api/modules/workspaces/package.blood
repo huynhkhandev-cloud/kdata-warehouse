@@ -1,0 +1,5 @@
+/// Workspace lifecycle and ownership. Domain code here is pure: no capabilities.
+Package {
+    name: "workspaces"
+    caps: []
+}
