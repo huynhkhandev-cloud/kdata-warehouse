@@ -1,0 +1,20 @@
+namespace catalog;
+
+fn identifier_fault(raw: str) -> IdentifierFault {
+    try { let _ = validate_identifier(raw)?; IdentifierFault.Empty } catch { e => e }
+}
+
+test "identifiers are normalized to lower case" {
+    assert validate_identifier(" Sales_2026 ")? == "sales_2026"
+}
+
+test "unsafe identifiers are refused" {
+    assert identifier_fault("") == IdentifierFault.Empty
+    assert identifier_fault("1abc") == IdentifierFault.BadStart
+    assert identifier_fault("a-b") == IdentifierFault.BadCharacter
+    assert identifier_fault("a; drop table x") == IdentifierFault.BadCharacter
+}
+
+test "column types round trip" {
+    assert parse_column_type(column_type_name(ColumnType.Decimal))? == ColumnType.Decimal
+}

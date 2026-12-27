@@ -1,0 +1,27 @@
+namespace catalog;
+
+const MIGRATION_DATASETS: str = r#"
+CREATE SCHEMA IF NOT EXISTS catalog;
+CREATE TABLE catalog.datasets (
+    id            text PRIMARY KEY,
+    workspace_id  text NOT NULL,
+    name          text NOT NULL,
+    description   text NOT NULL DEFAULT '',
+    created_by    text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX datasets_workspace_name_key ON catalog.datasets (workspace_id, name);
+CREATE TABLE catalog.columns (
+    dataset_id   text NOT NULL REFERENCES catalog.datasets (id),
+    position     integer NOT NULL,
+    name         text NOT NULL,
+    type         text NOT NULL CHECK (type IN ('text', 'integer', 'decimal', 'boolean', 'timestamp')),
+    sensitive    boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (dataset_id, position),
+    UNIQUE (dataset_id, name)
+);
+"#
+
+pub fn catalog_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122719, name: "catalog_create_datasets", up: MIGRATION_DATASETS.clone() }]
+}

@@ -1,0 +1,23 @@
+namespace catalog;
+
+@derive(sql.Row)
+pub struct DatasetRecord { pub id: str, pub name: str, pub description: str }
+
+@derive(sql.Row)
+pub struct ColumnRecord { pub name: str, pub type: str, pub sensitive: bool }
+
+pub fn insert_dataset(id: str, workspace_id: str, name: str, description: str, created_by: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO catalog.datasets (id, workspace_id, name, description, created_by) VALUES ($id, $workspace_id, $name, $description, $created_by)".exec()?
+}
+
+pub fn insert_column(dataset_id: str, position: i64, name: str, type_name: str, sensitive: bool) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO catalog.columns (dataset_id, position, name, type, sensitive) VALUES ($dataset_id, $position, $name, $type_name, $sensitive)".exec()?
+}
+
+pub fn list_datasets(workspace_id: str) -> Vec<DatasetRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, description FROM catalog.datasets WHERE workspace_id = $workspace_id ORDER BY name".query_as<DatasetRecord>()?
+}
+
+pub fn list_columns(workspace_id: str, dataset_id: str) -> Vec<ColumnRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT c.name AS name, c.type AS type, c.sensitive AS sensitive FROM catalog.columns c JOIN catalog.datasets d ON d.id = c.dataset_id WHERE d.workspace_id = $workspace_id AND d.id = $dataset_id ORDER BY c.position".query_as<ColumnRecord>()?
+}

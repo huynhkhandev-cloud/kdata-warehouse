@@ -1,0 +1,47 @@
+namespace catalog;
+
+pub struct ColumnSpec { pub name: str, pub type_name: str, pub sensitive: bool }
+
+fn define_in_transaction(workspace_id: str, actor_id: str, name: str, description: str, columns: Vec<ColumnSpec>) -> str needs { sql.Db, std.sys.Random } fails { CatalogError, sql.Error } {
+    let id = kernel.new_identifier() catch { _ => fail CatalogError.Internal }
+    insert_dataset(id.clone(), workspace_id.clone(), name.clone(), description, actor_id.clone())?
+    let position: i64 = 0
+    for c in columns {
+        let column_name = validate_identifier(c.name) catch { _ => fail CatalogError.InvalidColumn }
+        let column_type = parse_column_type(c.type_name) catch { _ => fail CatalogError.InvalidColumn }
+        insert_column(id, position, column_name, column_type_name(column_type), c.sensitive)?
+        position = position + 1
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.define", target: id.clone(), detail: name.clone() }) catch { _ => fail CatalogError.Storage }
+    id
+}
+
+/// Defines a dataset and its columns atomically; an invalid column rolls the whole dataset back.
+pub fn define_dataset(workspace_id: str, actor_id: str, raw_name: str, description: str, columns: Vec<ColumnSpec>) -> str needs { sql.Db, std.sys.Random } fails { CatalogError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail CatalogError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail CatalogError.NotFound,
+        _ => fail CatalogError.Storage,
+    }
+    let name = validate_identifier(raw_name) catch { _ => fail CatalogError.InvalidName }
+    if columns.len() == 0 { fail CatalogError.InvalidColumn }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> str {
+            provide { sql.InTx(tx.id()) } { define_in_transaction(workspace_id.clone(), actor_id.clone(), name.clone(), description.clone(), columns.clone())? }
+        })?
+    } catch {
+        sql.Error.UniqueViolation => fail CatalogError.DuplicateDataset,
+        CatalogError.InvalidColumn => fail CatalogError.InvalidColumn,
+        CatalogError.Internal => fail CatalogError.Internal,
+        _ => fail CatalogError.Storage,
+    }
+}
+
+pub fn list_workspace_datasets(workspace_id: str, actor_id: str) -> Vec<DatasetRecord> needs { sql.Db } fails { CatalogError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail CatalogError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail CatalogError.NotFound,
+        _ => fail CatalogError.Storage,
+    }
+    list_datasets(workspace_id) catch { _ => fail CatalogError.Storage }
+}

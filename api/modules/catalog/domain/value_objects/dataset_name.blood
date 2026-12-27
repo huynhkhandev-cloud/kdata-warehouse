@@ -1,0 +1,22 @@
+namespace catalog;
+
+pub const MAX_IDENTIFIER_LENGTH: u64 = 63
+
+@derive(Copy, Eq, Show)
+pub enum IdentifierFault { Empty, TooLong, BadCharacter, BadStart }
+
+/// Dataset and column names are SQL-safe identifiers: lower-case letters, digits and
+/// underscores, starting with a letter. This keeps them usable in generated SQL without quoting.
+pub fn validate_identifier(raw: str) -> str fails { IdentifierFault } {
+    let name = kernel.ascii_lowercase(raw.trim())
+    if name.len() == 0 { fail IdentifierFault.Empty }
+    if name.len() > MAX_IDENTIFIER_LENGTH { fail IdentifierFault.TooLong }
+    let first = name.byte(0)
+    if !(first >= 'a' && first <= 'z') { fail IdentifierFault.BadStart }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+        if !ok { fail IdentifierFault.BadCharacter }
+    }
+    name
+}

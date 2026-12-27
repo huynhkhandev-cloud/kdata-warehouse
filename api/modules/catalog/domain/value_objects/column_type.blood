@@ -1,0 +1,25 @@
+namespace catalog;
+
+@derive(Copy, Eq, Show)
+pub enum ColumnType { Text, Integer, Decimal, Boolean, Timestamp }
+
+pub fn column_type_name(t: ColumnType) -> str {
+    match t {
+        ColumnType.Text => "text",
+        ColumnType.Integer => "integer",
+        ColumnType.Decimal => "decimal",
+        ColumnType.Boolean => "boolean",
+        ColumnType.Timestamp => "timestamp",
+    }
+}
+
+pub fn parse_column_type(text: str) -> ColumnType fails { std.Malformed } {
+    match text {
+        "text" => ColumnType.Text,
+        "integer" => ColumnType.Integer,
+        "decimal" => ColumnType.Decimal,
+        "boolean" => ColumnType.Boolean,
+        "timestamp" => ColumnType.Timestamp,
+        _ => fail std.Malformed { at: 0 },
+    }
+}

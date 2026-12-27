@@ -1,0 +1,37 @@
+namespace catalog;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+fn cols() -> Vec<ColumnSpec> {
+    [ColumnSpec { name: "id", type_name: "integer", sensitive: false }, ColumnSpec { name: "email", type_name: "text", sensitive: true }]
+}
+
+test "datasets are defined atomically, listed by members, and refuse bad input" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Cat", "cat-${tag}")?
+            let id = define_dataset(ws, owner, "Customers", "people", cols())?
+            let listed = list_workspace_datasets(ws, owner)?
+            assert listed.len() == 1
+            assert listed[0].name == "customers"
+            let columns = list_columns(ws, id)?
+            assert columns.len() == 2
+            assert columns[1].sensitive
+
+            let dup = try { let _ = define_dataset(ws, owner, "customers", "", cols())?; CatalogError.Internal } catch { e => e }
+            assert dup == CatalogError.DuplicateDataset
+
+            let bad_cols: Vec<ColumnSpec> = [ColumnSpec { name: "ok", type_name: "text", sensitive: false }, ColumnSpec { name: "bad name", type_name: "text", sensitive: false }]
+            let bad = try { let _ = define_dataset(ws, owner, "orders", "", bad_cols)?; CatalogError.Internal } catch { e => e }
+            assert bad == CatalogError.InvalidColumn
+            // The failed definition rolled back completely: the name is free again.
+            let _ = define_dataset(ws, owner, "orders", "", cols())?
+
+            let stranger = try { let _ = define_dataset(ws, "stranger", "x", "", cols())?; CatalogError.Internal } catch { e => e }
+            assert stranger == CatalogError.NotFound
+        }
+    }
+}

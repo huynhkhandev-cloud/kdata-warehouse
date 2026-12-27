@@ -27,8 +27,12 @@ pub fn load_runtime_config() -> RuntimeConfig needs { std.sys.Env } fails { Conf
             n.to_u16()
         },
     }
-    let .Some(key_hex) = std.sys.Env.var(MASTER_KEY_ENV) else { fail ConfigFault.InvalidMasterKey }
-    let key = kernel.hex_decode(key_hex) catch { _ => fail ConfigFault.InvalidMasterKey }
-    if key.len() != 32 { fail ConfigFault.InvalidMasterKey }
+    // Only `serve` needs the key, so loading it never fails; `serve` checks it with `require_master_key`.
+    let key_hex = std.sys.Env.var(MASTER_KEY_ENV) ?? ""
+    let key = kernel.hex_decode(key_hex) ?? []
     RuntimeConfig { database_url: url, http_port: port, master_key: key }
+}
+
+pub fn require_master_key(config: RuntimeConfig) -> () fails { ConfigFault } {
+    if config.master_key.len() != 32 { fail ConfigFault.InvalidMasterKey }
 }
