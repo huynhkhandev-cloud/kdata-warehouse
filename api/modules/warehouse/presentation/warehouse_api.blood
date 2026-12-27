@@ -1,0 +1,53 @@
+namespace warehouse;
+
+@derive(std.Json)
+pub struct RowBody { pub cells: Vec<str> }
+
+@derive(std.Json)
+pub struct LoadRowsBody { pub rows: Vec<RowBody> }
+
+@derive(std.Json)
+pub struct LoadedBody { pub loaded: u64 }
+
+@derive(std.Json)
+pub struct RowsBody { pub rows: Vec<RowBody> }
+
+/// Route ids 1000-1099 belong to the warehouse.
+pub const ROUTE_LOAD_ROWS: u32 = 1000u32
+pub const ROUTE_READ_ROWS: u32 = 1001u32
+
+pub fn register_warehouse_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/datasets/{dataset}/rows", ROUTE_LOAD_ROWS)?
+    b.add(.Get, "/v1/workspaces/{id}/datasets/{dataset}/rows", ROUTE_READ_ROWS)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 1000u32 && route_id < 1100u32 }
+
+fn error_response(e: WarehouseError) -> http.Response {
+    http.Response.error_json(warehouse_http_status(e), "warehouse_error", "warehouse request failed")
+}
+
+pub fn handle_warehouse_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WarehouseError.NotFound) }
+    let .Some(dataset_id) = req.param(1) else { return error_response(WarehouseError.DatasetNotFound) }
+    match req.route_id() {
+        ROUTE_LOAD_ROWS => {
+            let body = try { req.json<LoadRowsBody>()? } catch { http.Answered { answer } => return answer }
+            let rows: Vec<RowInput> = []
+            for r in body.rows { rows.push(RowInput { cells: r.cells.clone() }) }
+            let n = try { load_rows(workspace_id, caller.user_id, dataset_id, rows)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, LoadedBody { loaded: n })
+        },
+        ROUTE_READ_ROWS => {
+            let stored = try { read_dataset_rows(workspace_id, caller.user_id, dataset_id, 100)? } catch { e => return error_response(e) }
+            let out: Vec<RowBody> = []
+            for s in stored {
+                let parsed = std.json.decode<CellList>(s.cells_json.clone()) catch { _ => return error_response(WarehouseError.Internal) }
+                out.push(RowBody { cells: parsed.cells.clone() })
+            }
+            http.Response.json(200u16, RowsBody { rows: out })
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

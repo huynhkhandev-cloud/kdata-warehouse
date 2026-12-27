@@ -1,0 +1,32 @@
+namespace warehouse;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "rows are validated against the catalog, loaded atomically, and read back" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Wh", "wh-${tag}")?
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "id", type_name: "integer", sensitive: false }, catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }]
+            let ds = catalog.define_dataset(ws, owner, "people", "", cols)?
+
+            let good: Vec<RowInput> = [RowInput { cells: ["1", "Ada"] }, RowInput { cells: ["2", "Grace"] }]
+            assert load_rows(ws, owner, ds, good)? == 2
+
+            let bad: Vec<RowInput> = [RowInput { cells: ["3", "Ok"] }, RowInput { cells: ["x", "Bad"] }]
+            let rejected = try { let _ = load_rows(ws, owner, ds, bad)?; WarehouseError.Internal } catch { e => e }
+            assert rejected == WarehouseError.RowRejected
+            assert count_rows(ws, ds)? == 2
+
+            let read = read_dataset_rows(ws, owner, ds, 10)?
+            assert read.len() == 2
+
+            let missing = try { let _ = load_rows(ws, owner, "no-such-dataset", good)?; WarehouseError.Internal } catch { e => e }
+            assert missing == WarehouseError.DatasetNotFound
+            let stranger = try { let _ = read_dataset_rows(ws, "stranger", ds, 10)?; WarehouseError.Internal } catch { e => e }
+            assert stranger == WarehouseError.NotFound
+        }
+    }
+}

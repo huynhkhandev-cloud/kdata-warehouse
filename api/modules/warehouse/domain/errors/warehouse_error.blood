@@ -1,0 +1,16 @@
+namespace warehouse;
+
+@derive(Copy, Eq, Show)
+pub enum WarehouseError { DatasetNotFound, RowRejected, TooManyRows, Forbidden, NotFound, Storage, Internal }
+
+pub fn warehouse_http_status(e: WarehouseError) -> u16 {
+    match e {
+        WarehouseError.DatasetNotFound => 404u16,
+        WarehouseError.RowRejected => 422u16,
+        WarehouseError.TooManyRows => 413u16,
+        WarehouseError.Forbidden => 403u16,
+        WarehouseError.NotFound => 404u16,
+        WarehouseError.Storage => 503u16,
+        WarehouseError.Internal => 500u16,
+    }
+}

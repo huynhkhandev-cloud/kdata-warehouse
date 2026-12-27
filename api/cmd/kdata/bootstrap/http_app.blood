@@ -17,6 +17,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         catalog.register_catalog_routes(mut b)?
         platform_admin.register_admin_routes(mut b)?
         email.register_email_routes(mut b)?
+        warehouse.register_warehouse_routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -29,6 +30,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if catalog.owns_route(route) { return catalog.handle_catalog_request(req) }
         if platform_admin.owns_route(route) { return platform_admin.handle_admin_request(req) }
         if email.owns_route(route) { return email.handle_email_request(req) }
+        if warehouse.owns_route(route) { return warehouse.handle_warehouse_request(req) }
         http.Response.error_json(404u16, "not_found", "route not found")
     }
 }

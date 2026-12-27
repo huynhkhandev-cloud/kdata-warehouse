@@ -1,0 +1,21 @@
+namespace warehouse;
+
+/// Cells are stored as one JSON text array, because the SQL layer binds scalars only.
+@derive(std.Json)
+pub struct CellList { pub cells: Vec<str> }
+
+@derive(sql.Row)
+pub struct StoredRow { pub cells_json: str }
+
+pub fn insert_row(workspace_id: str, dataset_id: str, cells: Vec<str>) -> () needs { sql.Db } fails { sql.Error } {
+    let encoded = std.json.encode(CellList { cells: cells.clone() })
+    let _ = sql"INSERT INTO warehouse.rows (workspace_id, dataset_id, cells_json) VALUES ($workspace_id, $dataset_id, $encoded)".exec()?
+}
+
+pub fn count_rows(workspace_id: str, dataset_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<i64>()?
+}
+
+pub fn read_rows(workspace_id: str, dataset_id: str, limit: i64) -> Vec<StoredRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT cells_json FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id ORDER BY row_number LIMIT $limit".query_as<StoredRow>()?
+}

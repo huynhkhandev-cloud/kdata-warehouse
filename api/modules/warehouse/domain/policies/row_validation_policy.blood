@@ -1,0 +1,41 @@
+namespace warehouse;
+
+pub const MAX_ROWS_PER_LOAD: u64 = 1000
+
+/// One row as positional text cells, in the dataset's column order.
+pub struct RowInput { pub cells: Vec<str> }
+
+fn all_digits(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !(b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+/// Whether one cell is acceptable for a column type. An empty cell means NULL and is allowed for
+/// every type (columns are nullable); other cells must parse as their type.
+pub fn cell_fits(type_name: str, cell: str) -> bool {
+    if cell.len() == 0 { return true }
+    match type_name {
+        "text" => true,
+        "integer" => all_digits(if cell.starts_with("-") { std.text.replace(cell, "-", "") } else { cell }),
+        "decimal" => {
+            let parts = std.text.split(if cell.starts_with("-") { std.text.replace(cell, "-", "") } else { cell }, ".")
+            (parts.len() == 1 && all_digits(parts[0].clone())) || (parts.len() == 2 && all_digits(parts[0].clone()) && all_digits(parts[1].clone()))
+        },
+        "boolean" => cell == "true" || cell == "false",
+        "timestamp" => cell.len() >= 10 && cell.contains("-"),
+        _ => false,
+    }
+}
+
+/// A row is valid when it has exactly one cell per column and every cell fits its column type.
+pub fn row_is_valid(column_types: Vec<str>, row: RowInput) -> bool {
+    if row.cells.len() != column_types.len() { return false }
+    for i in 0..column_types.len() {
+        if !cell_fits(column_types[i].clone(), row.cells[i].clone()) { return false }
+    }
+    true
+}

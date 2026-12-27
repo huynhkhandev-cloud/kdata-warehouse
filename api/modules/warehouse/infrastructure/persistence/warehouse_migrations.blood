@@ -1,0 +1,18 @@
+namespace warehouse;
+
+const MIGRATION_ROWS: str = r#"
+CREATE SCHEMA IF NOT EXISTS warehouse;
+CREATE TABLE warehouse.rows (
+    dataset_id    text NOT NULL,
+    workspace_id  text NOT NULL,
+    row_number    bigint GENERATED ALWAYS AS IDENTITY,
+    cells_json    text NOT NULL,
+    loaded_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (dataset_id, row_number)
+);
+CREATE INDEX rows_workspace_idx ON warehouse.rows (workspace_id, dataset_id);
+"#
+
+pub fn warehouse_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122721, name: "warehouse_create_rows", up: MIGRATION_ROWS.clone() }]
+}

@@ -1,0 +1,44 @@
+namespace warehouse;
+
+fn column_types_of(workspace_id: str, dataset_id: str) -> Vec<str> needs { sql.Db } fails { WarehouseError } {
+    let columns = catalog.list_columns(workspace_id, dataset_id) catch { _ => fail WarehouseError.Storage }
+    if columns.len() == 0 { fail WarehouseError.DatasetNotFound }
+    let types: Vec<str> = []
+    for c in columns { types.push(c.type.clone()) }
+    types
+}
+
+fn load_in_transaction(workspace_id: str, dataset_id: str, rows: Vec<RowInput>) -> () needs { sql.Db } fails { sql.Error } {
+    for r in rows { insert_row(workspace_id, dataset_id, r.cells.clone())? }
+}
+
+/// Loads rows into a dataset. Every row is checked against the catalog schema first, and all rows
+/// are inserted in one transaction, so a bad row stores nothing. Returns the number loaded.
+pub fn load_rows(workspace_id: str, actor_id: str, dataset_id: str, rows: Vec<RowInput>) -> u64 needs { sql.Db, std.sys.Random } fails { WarehouseError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail WarehouseError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail WarehouseError.NotFound,
+        _ => fail WarehouseError.Storage,
+    }
+    if rows.len() > MAX_ROWS_PER_LOAD { fail WarehouseError.TooManyRows }
+    let types = column_types_of(workspace_id.clone(), dataset_id.clone())?
+    for r in rows { if !row_is_valid(types, r) { fail WarehouseError.RowRejected } }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { load_in_transaction(workspace_id.clone(), dataset_id.clone(), rows.clone())? }
+        })?
+    } catch { _ => fail WarehouseError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "warehouse.load", target: dataset_id.clone(), detail: "${rows.len()} rows" }) catch { _ => fail WarehouseError.Storage }
+    rows.len()
+}
+
+/// Reads up to `limit` rows (at most 1000) for any workspace member.
+pub fn read_dataset_rows(workspace_id: str, actor_id: str, dataset_id: str, limit: i64) -> Vec<StoredRow> needs { sql.Db } fails { WarehouseError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail WarehouseError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail WarehouseError.NotFound,
+        _ => fail WarehouseError.Storage,
+    }
+    let bounded = if limit < 1 { 1 } else if limit > 1000 { 1000 } else { limit }
+    read_rows(workspace_id, dataset_id, bounded) catch { _ => fail WarehouseError.Storage }
+}

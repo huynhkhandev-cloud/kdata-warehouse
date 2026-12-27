@@ -1,0 +1,20 @@
+namespace warehouse;
+
+test "cells must fit their column type" {
+    assert cell_fits("integer", "42")
+    assert cell_fits("integer", "-7")
+    assert !cell_fits("integer", "4.2")
+    assert cell_fits("decimal", "4.25")
+    assert !cell_fits("decimal", "4.2.1")
+    assert cell_fits("boolean", "true")
+    assert !cell_fits("boolean", "yes")
+    assert cell_fits("timestamp", "2026-12-28T10:00:00Z")
+    assert cell_fits("integer", "")
+}
+
+test "rows need the right number of cells" {
+    let types: Vec<str> = ["integer", "text"]
+    assert row_is_valid(types.clone(), RowInput { cells: ["1", "a"] })
+    assert !row_is_valid(types.clone(), RowInput { cells: ["1"] })
+    assert !row_is_valid(types, RowInput { cells: ["x", "a"] })
+}
