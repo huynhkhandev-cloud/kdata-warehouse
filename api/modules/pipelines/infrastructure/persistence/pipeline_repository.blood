@@ -68,3 +68,9 @@ pub fn delete_pipeline_cascade(workspace_id: str, id: str) -> bool needs { sql.D
 pub fn set_run_rows_copied(id: str, rows: i64) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE pipelines.runs SET rows_copied = $rows WHERE id = $id".exec()?
 }
+
+/// Renames a pipeline of this workspace. Returns false when it does not exist there.
+pub fn rename_pipeline_row(workspace_id: str, id: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE pipelines.pipelines SET name = $name WHERE workspace_id = $workspace_id AND id = $id".exec()?
+    changed == 1
+}

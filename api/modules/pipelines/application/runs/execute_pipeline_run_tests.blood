@@ -113,3 +113,26 @@ test "one pipeline can be read with its copy step and schedule, and only inside 
     }
 }
 
+test "a pipeline can be renamed, but not to a taken or empty name, nor from another workspace" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Rn", "rn-${tag}")?
+            let other = workspaces.create_workspace(owner.clone(), "Rn2", "rn2-${tag}")?
+            let a = create_pipeline(ws.clone(), owner.clone(), "alpha", "internal")?
+            let _ = create_pipeline(ws.clone(), owner.clone(), "beta", "internal")?
+            rename_pipeline(ws.clone(), owner.clone(), a.clone(), "  gamma ")?
+            assert read_pipeline(ws.clone(), owner.clone(), a.clone())?.summary.name == "gamma"
+            let taken = try { rename_pipeline(ws.clone(), owner.clone(), a.clone(), "beta")?; PipelineError.Internal } catch { e => e }
+            assert taken == PipelineError.InvalidName
+            let empty = try { rename_pipeline(ws.clone(), owner.clone(), a.clone(), "   ")?; PipelineError.Internal } catch { e => e }
+            assert empty == PipelineError.InvalidName
+            let foreign = try { rename_pipeline(other.clone(), owner.clone(), a.clone(), "x")?; PipelineError.Internal } catch { e => e }
+            assert foreign == PipelineError.NotFound
+            assert read_pipeline(ws.clone(), owner.clone(), a)?.summary.name == "gamma"
+        }
+    }
+}
+

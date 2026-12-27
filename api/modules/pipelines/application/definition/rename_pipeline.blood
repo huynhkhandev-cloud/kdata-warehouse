@@ -1,0 +1,18 @@
+namespace pipelines;
+
+/// Renames a pipeline. Editors and above; a name already used in the workspace is InvalidName.
+pub fn rename_pipeline(workspace_id: str, actor_id: str, pipeline_id: str, raw_name: str) -> () needs { sql.Db, std.sys.Random } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    let name = raw_name.trim()
+    if name.len() == 0 || name.len() > 120 { fail PipelineError.InvalidName }
+    let changed = rename_pipeline_row(workspace_id.clone(), pipeline_id.clone(), name.clone()) catch {
+        sql.Error.UniqueViolation => fail PipelineError.InvalidName,
+        _ => fail PipelineError.Storage,
+    }
+    if !changed { fail PipelineError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "pipeline.rename", target: pipeline_id.clone(), detail: name.clone() }) catch { _ => fail PipelineError.Storage }
+}
