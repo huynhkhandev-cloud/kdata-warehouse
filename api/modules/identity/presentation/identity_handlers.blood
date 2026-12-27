@@ -44,6 +44,14 @@ fn list_sessions_handler(req: http.Request) -> http.Response needs { sql.Db } {
     http.Response.json(200u16, SessionListBody { sessions: items })
 }
 
+fn revoke_session_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { authenticate_request(req)? } catch { e => return identity_error_response(e) }
+    let .Some(session_id) = req.param(0) else { return http.Response.error_json(404u16, "not_found", "route not found") }
+    let done = try { revoke_session_of_user(caller.user_id, session_id)? } catch { _ => return identity_error_response(IdentityError.Storage) }
+    if !done { return http.Response.error_json(404u16, "not_found", "session not found") }
+    http.Response.no_content()
+}
+
 /// Dispatches an identity route. Handlers stay thin: parse, call one use case, map the result.
 pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
     match req.route_id() {
@@ -53,6 +61,7 @@ pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> htt
         ROUTE_ME => me_handler(req),
         ROUTE_LOGOUT_ALL => logout_all_handler(req),
         ROUTE_LIST_SESSIONS => list_sessions_handler(req),
+        ROUTE_REVOKE_SESSION => revoke_session_handler(req),
         ROUTE_CHANGE_PASSWORD => change_password_handler(req, cost),
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }

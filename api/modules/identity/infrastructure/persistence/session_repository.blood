@@ -33,3 +33,9 @@ pub struct SessionSummary { pub id: str, pub created_at: str, pub expires_at: st
 pub fn list_live_sessions(user_id: str) -> Vec<SessionSummary> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at FROM identity.sessions WHERE user_id = $user_id AND revoked_at IS NULL AND expires_at > now() ORDER BY created_at DESC LIMIT 50".query_as<SessionSummary>()?
 }
+
+/// Revokes one live session, but only if it belongs to this user.
+pub fn revoke_session_of_user(user_id: str, session_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE identity.sessions SET revoked_at = now() WHERE id = $session_id AND user_id = $user_id AND revoked_at IS NULL".exec()?
+    changed == 1
+}

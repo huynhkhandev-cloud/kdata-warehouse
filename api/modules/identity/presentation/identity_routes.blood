@@ -8,6 +8,7 @@ pub const ROUTE_ME: u32 = 103u32
 pub const ROUTE_CHANGE_PASSWORD: u32 = 104u32
 pub const ROUTE_LOGOUT_ALL: u32 = 105u32
 pub const ROUTE_LIST_SESSIONS: u32 = 106u32
+pub const ROUTE_REVOKE_SESSION: u32 = 107u32
 
 pub fn register_identity_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/auth/register", ROUTE_REGISTER)?
@@ -17,6 +18,7 @@ pub fn register_identity_routes(mut b: http.RouterBuilder) fails { http.RouteCon
     b.add(.Post, "/v1/me/password", ROUTE_CHANGE_PASSWORD)?
     b.add(.Post, "/v1/auth/logout-all", ROUTE_LOGOUT_ALL)?
     b.add(.Get, "/v1/me/sessions", ROUTE_LIST_SESSIONS)?
+    b.add(.Delete, "/v1/me/sessions/{session}", ROUTE_REVOKE_SESSION)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 100u32 && route_id < 200u32 }
