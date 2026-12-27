@@ -31,6 +31,15 @@ test "a dataset is deleted with its rows unless something still refers to it" {
             let by_stranger = try { delete_dataset(ws.clone(), "nobody-${tag}", free.clone())?; DeleteDatasetError.Storage } catch { e => e }
             assert by_stranger == DeleteDatasetError.NotFound
 
+            // A queued import into the dataset also blocks deletion.
+            let src = data_sources.register_data_source([7u8; 32], ws.clone(), owner.clone(), "feed", "http_json", "https://data.example.com/rows", "tok")?
+            let import_id = data_sources.request_import(ws.clone(), owner.clone(), src, free.clone(), "imp-${tag}")?
+            let queued = try { delete_dataset(ws.clone(), owner.clone(), free.clone())?; DeleteDatasetError.Storage } catch { e => e }
+            assert queued == DeleteDatasetError.InUse
+            let _ = sql"UPDATE data_sources.imports SET state = 'done' WHERE workspace_id = $ws AND dataset_id = $free".exec()?
+            // The import queued a worker job; remove it so shared-database tests see no stray work.
+            let _ = sql"DELETE FROM outbox.jobs WHERE kind = 'data_source.import' AND position($import_id in payload) > 0".exec()?
+
             delete_dataset(ws.clone(), owner.clone(), free.clone())?
             assert warehouse.count_rows(ws.clone(), free.clone())? == 0
             let again = try { delete_dataset(ws.clone(), owner.clone(), free.clone())?; DeleteDatasetError.Storage } catch { e => e }
