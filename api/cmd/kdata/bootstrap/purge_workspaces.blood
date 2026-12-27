@@ -1,0 +1,35 @@
+namespace kdata;
+
+/// How long a deleted workspace stays restorable before its data is destroyed [R: the docs'
+/// proposed default]. It matches the restore window in the workspaces module.
+pub const PURGE_RETENTION_DAYS: i64 = 30
+
+fn purge_one_workspace(workspace_id: str) -> bool needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let marked = workspaces.mark_workspace_purged(workspace_id.clone())?
+    if !marked { return false }
+    let _ = warehouse.purge_workspace_rows(workspace_id.clone())?
+    analytics.purge_workspace_analytics(workspace_id.clone())?
+    pipelines.purge_workspace_pipelines(workspace_id.clone())?
+    data_sources.purge_workspace_sources(workspace_id.clone())?
+    catalog.purge_workspace_catalog(workspace_id.clone())?
+    email.purge_workspace_email(workspace_id.clone())?
+    ai.purge_workspace_drafts(workspace_id.clone())?
+    audit.record_audit_event(audit.AuditEntry { actor_id: "system", workspace_id: workspace_id.clone(), action: "workspace.purge", target: workspace_id.clone(), detail: "" }) catch { _ => fail sql.Error.Internal }
+    true
+}
+
+/// Destroys the data (rows, datasets, metrics, dashboards, pipelines, sources with their sealed
+/// credentials, email settings and records, AI drafts) of workspaces deleted more than
+/// `retention_days` ago. Each workspace goes in one transaction. Billing, usage and audit records
+/// are kept, as are the workspace and member rows. Returns how many workspaces were purged.
+pub fn purge_expired_workspaces(retention_days: i64) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let ids = workspaces.list_purgeable_workspace_ids(retention_days)?
+    let purged: i64 = 0
+    for id in ids {
+        let done = sql.tx(|mut tx: sql.Tx| -> bool {
+            provide { sql.InTx(tx.id()) } { purge_one_workspace(id.clone())? }
+        })?
+        if done { purged = purged + 1 }
+    }
+    purged
+}

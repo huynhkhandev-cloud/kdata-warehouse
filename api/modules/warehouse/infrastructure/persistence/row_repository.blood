@@ -34,3 +34,8 @@ pub fn delete_dataset_rows(workspace_id: str, dataset_id: str) -> i64 needs { sq
 pub fn read_rows_page(workspace_id: str, dataset_id: str, limit: i64, offset: i64) -> Vec<StoredRow> needs { sql.Db } fails { sql.Error } {
     sql"SELECT cells_json FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id ORDER BY row_number LIMIT $limit OFFSET $offset".query_as<StoredRow>()?
 }
+
+/// Destroys every stored row of a workspace (retention purge); returns how many went.
+pub fn purge_workspace_rows(workspace_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM warehouse.rows WHERE workspace_id = $workspace_id".exec()?
+}

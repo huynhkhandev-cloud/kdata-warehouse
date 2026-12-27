@@ -18,3 +18,11 @@ pub fn delete_workspace_template(workspace_id: str, template_key: str) -> bool n
     let changed = sql"DELETE FROM email.templates WHERE workspace_id = $workspace_id AND template_key = $template_key".exec()?
     changed == 1
 }
+
+/// Destroys a workspace's template overrides, provider settings (with sealed credentials) and
+/// delivery records (retention purge). The system default templates are untouched.
+pub fn purge_workspace_email(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM email.templates WHERE workspace_id = $workspace_id".exec()?
+    let _ = sql"DELETE FROM email.provider_configs WHERE workspace_id = $workspace_id".exec()?
+    let _ = sql"DELETE FROM email.deliveries WHERE workspace_id = $workspace_id".exec()?
+}

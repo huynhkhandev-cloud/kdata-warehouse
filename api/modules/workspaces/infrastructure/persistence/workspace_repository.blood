@@ -59,3 +59,20 @@ pub fn restore_soft_deleted_workspace(id: str) -> bool needs { sql.Db } fails { 
     let changed = sql"UPDATE workspaces.workspaces SET status = 'active', deleted_at = NULL WHERE id = $id AND status = 'soft_deleted' AND deleted_at > now() - interval '30 days'".exec()?
     changed == 1
 }
+
+/// Ids of soft-deleted workspaces whose retention window has passed and that are not purged yet.
+pub fn list_purgeable_workspace_ids(retention_days: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id FROM workspaces.workspaces WHERE status = 'soft_deleted' AND purged_at IS NULL AND deleted_at < now() - ($retention_days * interval '1 day') ORDER BY id".query_as<WorkspaceIdRow>()?
+    let ids: Vec<str> = []
+    for r in rows { ids.push(r.id.clone()) }
+    ids
+}
+
+@derive(sql.Row)
+pub struct WorkspaceIdRow { pub id: str }
+
+/// Marks a workspace purged; false if it already was or is not soft-deleted.
+pub fn mark_workspace_purged(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE workspaces.workspaces SET purged_at = now() WHERE id = $id AND status = 'soft_deleted' AND purged_at IS NULL".exec()?
+    changed == 1
+}

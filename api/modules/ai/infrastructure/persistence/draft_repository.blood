@@ -23,3 +23,8 @@ pub fn finish_draft(id: str, subject: str, html_body: str, text_body: str, token
 pub fn fail_draft(id: str, error_code: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE ai.template_drafts SET state = 'failed', error_code = $error_code WHERE id = $id AND state = 'queued'".exec()?
 }
+
+/// Destroys a workspace's AI drafts (retention purge).
+pub fn purge_workspace_drafts(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM ai.template_drafts WHERE workspace_id = $workspace_id".exec()?
+}

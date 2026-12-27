@@ -1,0 +1,57 @@
+namespace kdata;
+
+fn purge_columns() -> Vec<catalog.ColumnSpec> {
+    [catalog.ColumnSpec { name: "k", type_name: "text", sensitive: false }]
+}
+
+fn seed_workspace_data(ws: str, owner: str) -> () needs { sql.Db, std.sys.Random } fails { catalog.CatalogError, warehouse.WarehouseError, analytics.AnalyticsError, pipelines.PipelineError } {
+    let ds = catalog.define_dataset(ws.clone(), owner.clone(), "d", "", purge_columns())?
+    let _ = warehouse.load_rows(ws.clone(), owner.clone(), ds.clone(), [warehouse.RowInput { cells: ["1"] }])?
+    let metric = analytics.define_metric(ws.clone(), owner.clone(), "n", ds, "count", "", "", "")?
+    let _ = analytics.create_dashboard(ws.clone(), owner.clone(), "board", [metric])?
+    let _ = pipelines.create_pipeline(ws, owner, "p", "internal")?
+}
+
+test "a workspace deleted past retention loses its data but keeps its audit trail" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let old = workspaces.create_workspace(owner.clone(), "Old", "old-${tag}")?
+            let fresh = workspaces.create_workspace(owner.clone(), "Fresh", "fresh-${tag}")?
+            let live = workspaces.create_workspace(owner.clone(), "Live", "live-${tag}")?
+            seed_workspace_data(old.clone(), owner.clone())?
+            seed_workspace_data(fresh.clone(), owner.clone())?
+            seed_workspace_data(live.clone(), owner.clone())?
+            workspaces.delete_workspace_as(old.clone(), owner.clone())?
+            workspaces.delete_workspace_as(fresh.clone(), owner.clone())?
+            let _ = sql"UPDATE workspaces.workspaces SET deleted_at = now() - interval '31 days' WHERE id = $old".exec()?
+
+            let purged = purge_expired_workspaces(PURGE_RETENTION_DAYS)?
+            assert purged >= 1
+            assert sql"SELECT count(*) FROM warehouse.rows WHERE workspace_id = $old".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM catalog.datasets WHERE workspace_id = $old".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM analytics.metrics WHERE workspace_id = $old".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM analytics.dashboards WHERE workspace_id = $old".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM pipelines.pipelines WHERE workspace_id = $old".scalar<i64>()? == 0
+            // Recently deleted and active workspaces keep everything.
+            assert sql"SELECT count(*) FROM warehouse.rows WHERE workspace_id = $fresh".scalar<i64>()? == 1
+            assert sql"SELECT count(*) FROM pipelines.pipelines WHERE workspace_id = $fresh".scalar<i64>()? == 1
+            assert sql"SELECT count(*) FROM warehouse.rows WHERE workspace_id = $live".scalar<i64>()? == 1
+            // The audit trail survives and records the purge.
+            let purge_logged = false
+            let create_kept = false
+            for e in audit.list_events_for_reader(old.clone(), 100)? {
+                if e.action == "workspace.purge" { purge_logged = true }
+                if e.action == "dataset.define" { create_kept = true }
+            }
+            assert purge_logged && create_kept
+            // A second run finds nothing more for the same workspace.
+            let _ = purge_expired_workspaces(PURGE_RETENTION_DAYS)?
+            let purges: i64 = 0
+            for e in audit.list_events_for_reader(old.clone(), 100)? { if e.action == "workspace.purge" { purges = purges + 1 } }
+            assert purges == 1
+        }
+    }
+}

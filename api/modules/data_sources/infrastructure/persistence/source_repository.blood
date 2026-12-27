@@ -34,3 +34,10 @@ pub fn replace_sealed_secret(workspace_id: str, id: str, sealed_secret: str) -> 
     let changed = sql"UPDATE data_sources.sources SET sealed_secret = $sealed_secret WHERE workspace_id = $workspace_id AND id = $id AND status = 'active'".exec()?
     changed == 1
 }
+
+/// Destroys every source (with its sealed credential) and import record of a workspace
+/// (retention purge).
+pub fn purge_workspace_sources(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM data_sources.imports WHERE workspace_id = $workspace_id".exec()?
+    let _ = sql"DELETE FROM data_sources.sources WHERE workspace_id = $workspace_id".exec()?
+}

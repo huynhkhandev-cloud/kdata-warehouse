@@ -79,3 +79,11 @@ pub fn rename_pipeline_row(workspace_id: str, id: str, name: str) -> bool needs 
     let changed = sql"UPDATE pipelines.pipelines SET name = $name WHERE workspace_id = $workspace_id AND id = $id".exec()?
     changed == 1
 }
+
+/// Destroys every pipeline, schedule, copy step and run of a workspace (retention purge).
+pub fn purge_workspace_pipelines(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM pipelines.runs WHERE workspace_id = $workspace_id".exec()?
+    let _ = sql"DELETE FROM pipelines.schedules WHERE workspace_id = $workspace_id".exec()?
+    let _ = sql"DELETE FROM pipelines.copy_steps WHERE pipeline_id IN (SELECT id FROM pipelines.pipelines WHERE workspace_id = $workspace_id)".exec()?
+    let _ = sql"DELETE FROM pipelines.pipelines WHERE workspace_id = $workspace_id".exec()?
+}

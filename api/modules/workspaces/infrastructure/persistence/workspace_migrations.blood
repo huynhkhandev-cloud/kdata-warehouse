@@ -33,3 +33,12 @@ pub fn workspace_migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 2026122711, name: "workspaces_create_members", up: MIGRATION_MEMBERS.clone() },
     ]
 }
+
+const MIGRATION_PURGED_AT: str = r#"
+ALTER TABLE workspaces.workspaces ADD COLUMN purged_at timestamptz;
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn workspace_purge_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122738, name: "workspaces_add_purged_at", up: MIGRATION_PURGED_AT.clone() }]
+}

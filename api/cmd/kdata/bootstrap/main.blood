@@ -38,8 +38,9 @@ fn run_work_once(config: RuntimeConfig) -> u8 needs { http.Client, std.sys.Env, 
             let i = process_import_jobs(config.master_key.clone())
             let d = commercial.downgrade_expired_subscriptions()
             let _ = identity.purge_login_failures()
+            let purged = purge_expired_workspaces(PURGE_RETENTION_DAYS) ?? 0
             let a = process_ai_jobs(std.sys.Env.var("KDATA_AI_API_KEY") ?? "", std.sys.Env.var("KDATA_AI_MODEL") ?? "claude-sonnet-5-6")
-            std.sys.Stdio.eprintln("scheduled runs started: ${scheduled}, pipeline jobs processed: ${n}, email jobs processed: ${m}, import jobs processed: ${i}, subscriptions downgraded: ${d}, ai jobs processed: ${a}")
+            std.sys.Stdio.eprintln("scheduled runs started: ${scheduled}, pipeline jobs processed: ${n}, email jobs processed: ${m}, import jobs processed: ${i}, subscriptions downgraded: ${d}, workspaces purged: ${purged}, ai jobs processed: ${a}")
         }
         0u8
     } catch {

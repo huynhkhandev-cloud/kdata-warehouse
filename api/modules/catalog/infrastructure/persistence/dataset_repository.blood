@@ -53,3 +53,9 @@ pub struct DroppedColumn { pub name: str }
 pub fn delete_last_column(dataset_id: str) -> Option<DroppedColumn> needs { sql.Db } fails { sql.Error } {
     sql"DELETE FROM catalog.columns WHERE dataset_id = $dataset_id AND position = (SELECT max(position) FROM catalog.columns WHERE dataset_id = $dataset_id) RETURNING name".query_opt<DroppedColumn>()?
 }
+
+/// Destroys every dataset definition of a workspace, columns first (retention purge).
+pub fn purge_workspace_catalog(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM catalog.columns WHERE dataset_id IN (SELECT id FROM catalog.datasets WHERE workspace_id = $workspace_id)".exec()?
+    let _ = sql"DELETE FROM catalog.datasets WHERE workspace_id = $workspace_id".exec()?
+}
