@@ -44,7 +44,7 @@ pub struct RunSummary { pub id: str, pub state: str, pub created_at: str, pub fa
 
 /// Newest first, at most 50.
 pub fn list_runs(workspace_id: str, pipeline_id: str) -> Vec<RunSummary> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, failure_reason FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY created_at DESC LIMIT 50".query_as<RunSummary>()?
+    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, failure_reason FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY pipelines.runs.created_at DESC LIMIT 50".query_as<RunSummary>()?
 }
 
 /// Records a short, fixed-vocabulary reason on a run; it never holds provider or row data.

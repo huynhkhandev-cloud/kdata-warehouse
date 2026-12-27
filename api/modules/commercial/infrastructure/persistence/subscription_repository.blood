@@ -35,7 +35,7 @@ pub struct PaymentRecord { pub transaction_id: str, pub plan_key: str, pub amoun
 
 /// Newest first, at most 100, for the billing history screen.
 pub fn list_workspace_payments(workspace_id: str) -> Vec<PaymentRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT transaction_id, plan_key, amount_minor, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS received_at FROM commercial.payments WHERE workspace_id = $workspace_id ORDER BY received_at DESC LIMIT 100".query_as<PaymentRecord>()?
+    sql"SELECT transaction_id, plan_key, amount_minor, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS received_at FROM commercial.payments WHERE workspace_id = $workspace_id ORDER BY commercial.payments.received_at DESC LIMIT 100".query_as<PaymentRecord>()?
 }
 
 /// Starts or extends a paid period: from the current end if it is still in the future, else from now.

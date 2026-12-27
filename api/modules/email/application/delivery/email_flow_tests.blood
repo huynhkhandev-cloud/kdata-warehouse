@@ -40,6 +40,8 @@ test "sending reserves quota, is idempotent, escapes variables, and settles on p
 
             let listed = list_deliveries(ws.clone())?
             assert listed.len() == 3
+            // Ordering is by the real timestamp, not its second-resolution text: m4 was created last.
+            assert listed[0].recipient == "d@example.com"
             let sent_count: i64 = 0
             for d in listed { if d.state == "sent" { sent_count = sent_count + 1 } }
             assert sent_count == 1
