@@ -1,0 +1,35 @@
+namespace workspaces;
+
+const MIGRATION_WORKSPACES: str = r#"
+CREATE SCHEMA IF NOT EXISTS workspaces;
+CREATE TABLE workspaces.workspaces (
+    id          text PRIMARY KEY,
+    owner_id    text NOT NULL,
+    name        text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    slug        text NOT NULL,
+    status      text NOT NULL CHECK (status IN ('provisioning', 'active', 'suspended', 'soft_deleted')),
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    deleted_at  timestamptz
+);
+CREATE UNIQUE INDEX workspaces_slug_key ON workspaces.workspaces (slug) WHERE status <> 'soft_deleted';
+CREATE INDEX workspaces_owner_idx ON workspaces.workspaces (owner_id) WHERE status <> 'soft_deleted';
+"#
+
+const MIGRATION_MEMBERS: str = r#"
+CREATE TABLE workspaces.members (
+    workspace_id  text NOT NULL REFERENCES workspaces.workspaces (id),
+    user_id       text NOT NULL,
+    role          text NOT NULL CHECK (role IN ('owner', 'admin', 'editor', 'viewer')),
+    joined_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX members_user_idx ON workspaces.members (user_id);
+"#
+
+/// Versions are global and ascending: YYYYMMDDNN.
+pub fn workspace_migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 2026122710, name: "workspaces_create_workspaces", up: MIGRATION_WORKSPACES.clone() },
+        sql.Migration { version: 2026122711, name: "workspaces_create_members", up: MIGRATION_MEMBERS.clone() },
+    ]
+}

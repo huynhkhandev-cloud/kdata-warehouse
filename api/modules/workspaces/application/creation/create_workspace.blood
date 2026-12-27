@@ -1,0 +1,32 @@
+namespace workspaces;
+
+fn create_in_transaction(owner_id: str, name: str, slug: str) -> str needs { sql.Db, std.sys.Random } fails { WorkspaceError, sql.Error } {
+    lock_owner_for_creation(owner_id)?
+    let limit = commercial.resolve_owned_workspace_limit(owner_id) catch { _ => fail WorkspaceError.Storage }
+    let owned = count_owned_active_workspaces(owner_id)?
+    // Same rule as the pure policy, applied to values read under the owner lock.
+    if owned >= limit { fail WorkspaceError.OwnershipLimitReached }
+    let id = kernel.new_identifier() catch { _ => fail WorkspaceError.Internal }
+    insert_workspace(id, owner_id, name, slug)?
+    insert_member(id, owner_id, role_name(WorkspaceRole.Owner))?
+    commercial.provision_free_subscription(id) catch { _ => fail WorkspaceError.Storage }
+    id
+}
+
+/// Creates a workspace owned by `owner_id`, makes them its owner, and starts it on the Free
+/// plan, all in one transaction: either everything exists afterwards or nothing does.
+pub fn create_workspace(owner_id: str, raw_name: str, raw_slug: str) -> str needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
+    let name = raw_name.trim()
+    if name.len() == 0 || name.len() > 120 { fail WorkspaceError.InvalidName }
+    let slug = normalize_slug(raw_slug) catch { _ => fail WorkspaceError.InvalidSlug }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> str {
+            provide { sql.InTx(tx.id()) } { create_in_transaction(owner_id, name.clone(), slug.clone())? }
+        })?
+    } catch {
+        sql.Error.UniqueViolation => fail WorkspaceError.SlugTaken,
+        WorkspaceError.OwnershipLimitReached => fail WorkspaceError.OwnershipLimitReached,
+        WorkspaceError.Internal => fail WorkspaceError.Internal,
+        _ => fail WorkspaceError.Storage,
+    }
+}

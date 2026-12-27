@@ -14,3 +14,13 @@ pub fn counts_toward_ownership(status: WorkspaceStatus) -> bool {
         WorkspaceStatus.SoftDeleted => false,
     }
 }
+
+pub fn parse_workspace_status(text: str) -> WorkspaceStatus fails { std.Malformed } {
+    match text {
+        "provisioning" => WorkspaceStatus.Provisioning,
+        "active" => WorkspaceStatus.Active,
+        "suspended" => WorkspaceStatus.Suspended,
+        "soft_deleted" => WorkspaceStatus.SoftDeleted,
+        _ => fail std.Malformed { at: 0 },
+    }
+}

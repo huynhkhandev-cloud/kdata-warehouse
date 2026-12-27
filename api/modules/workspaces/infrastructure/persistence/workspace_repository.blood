@@ -1,0 +1,30 @@
+namespace workspaces;
+
+@derive(sql.Row)
+pub struct WorkspaceRecord { pub id: str, pub owner_id: str, pub name: str, pub slug: str, pub status: str }
+
+/// Serializes concurrent creations by one owner for the rest of the transaction, so the
+/// ownership-limit check and the insert cannot interleave.
+pub fn lock_owner_for_creation(owner_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"SELECT pg_advisory_xact_lock(hashtext($owner_id))".exec()?
+}
+
+pub fn count_owned_active_workspaces(owner_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM workspaces.workspaces WHERE owner_id = $owner_id AND status IN ('provisioning', 'active', 'suspended')".scalar<i64>()?
+}
+
+pub fn insert_workspace(id: str, owner_id: str, name: str, slug: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO workspaces.workspaces (id, owner_id, name, slug, status) VALUES ($id, $owner_id, $name, $slug, 'active')".exec()?
+}
+
+pub fn find_workspace_by_id(id: str) -> Option<WorkspaceRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, owner_id, name, slug, status FROM workspaces.workspaces WHERE id = $id AND status <> 'soft_deleted'".query_opt<WorkspaceRecord>()?
+}
+
+pub fn list_workspaces_for_user(user_id: str) -> Vec<WorkspaceRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT w.id AS id, w.owner_id AS owner_id, w.name AS name, w.slug AS slug, w.status AS status FROM workspaces.workspaces w JOIN workspaces.members m ON m.workspace_id = w.id WHERE m.user_id = $user_id AND w.status <> 'soft_deleted' ORDER BY w.created_at".query_as<WorkspaceRecord>()?
+}
+
+pub fn soft_delete_workspace(id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE workspaces.workspaces SET status = 'soft_deleted', deleted_at = now() WHERE id = $id".exec()?
+}

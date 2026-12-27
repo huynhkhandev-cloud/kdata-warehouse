@@ -1,0 +1,16 @@
+namespace workspaces;
+
+@derive(sql.Row)
+pub struct MemberRecord { pub user_id: str, pub role: str }
+
+pub fn insert_member(workspace_id: str, user_id: str, role: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO workspaces.members (workspace_id, user_id, role) VALUES ($workspace_id, $user_id, $role)".exec()?
+}
+
+pub fn find_member_role(workspace_id: str, user_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT role FROM workspaces.members WHERE workspace_id = $workspace_id AND user_id = $user_id".scalar_opt<str>()?
+}
+
+pub fn list_members(workspace_id: str) -> Vec<MemberRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT user_id, role FROM workspaces.members WHERE workspace_id = $workspace_id ORDER BY joined_at".query_as<MemberRecord>()?
+}

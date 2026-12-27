@@ -27,10 +27,10 @@ CREATE UNIQUE INDEX sessions_token_hash_key ON identity.sessions (token_hash);
 CREATE INDEX sessions_user_id_idx ON identity.sessions (user_id);
 "#
 
-/// Migration versions 100-199 belong to the identity module.
+/// Versions are global and ascending: YYYYMMDDNN.
 pub fn identity_migrations() -> Vec<sql.Migration> {
     [
-        sql.Migration { version: 100, name: "identity_create_users", up: MIGRATION_USERS.clone() },
-        sql.Migration { version: 101, name: "identity_create_sessions", up: MIGRATION_SESSIONS.clone() },
+        sql.Migration { version: 2026122701, name: "identity_create_users", up: MIGRATION_USERS.clone() },
+        sql.Migration { version: 2026122702, name: "identity_create_sessions", up: MIGRATION_SESSIONS.clone() },
     ]
 }

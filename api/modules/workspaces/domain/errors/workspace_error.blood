@@ -1,0 +1,45 @@
+namespace workspaces;
+
+@derive(Copy, Eq, Show)
+pub enum WorkspaceError {
+    InvalidName,
+    InvalidSlug,
+    SlugTaken,
+    OwnershipLimitReached,
+    NotFound,
+    Forbidden,
+    AlreadyMember,
+    InvalidRole,
+    Storage,
+    Internal,
+}
+
+pub fn workspace_http_status(error: WorkspaceError) -> u16 {
+    match error {
+        WorkspaceError.InvalidName => 422u16,
+        WorkspaceError.InvalidSlug => 422u16,
+        WorkspaceError.InvalidRole => 422u16,
+        WorkspaceError.SlugTaken => 409u16,
+        WorkspaceError.AlreadyMember => 409u16,
+        WorkspaceError.OwnershipLimitReached => 402u16,
+        WorkspaceError.NotFound => 404u16,
+        WorkspaceError.Forbidden => 403u16,
+        WorkspaceError.Storage => 503u16,
+        WorkspaceError.Internal => 500u16,
+    }
+}
+
+pub fn workspace_error_code(error: WorkspaceError) -> str {
+    match error {
+        WorkspaceError.InvalidName => "invalid_workspace_name",
+        WorkspaceError.InvalidSlug => "invalid_workspace_slug",
+        WorkspaceError.InvalidRole => "invalid_role",
+        WorkspaceError.SlugTaken => "workspace_slug_taken",
+        WorkspaceError.AlreadyMember => "already_member",
+        WorkspaceError.OwnershipLimitReached => "resource_limit_reached",
+        WorkspaceError.NotFound => "workspace_not_found",
+        WorkspaceError.Forbidden => "forbidden",
+        WorkspaceError.Storage => "storage_unavailable",
+        WorkspaceError.Internal => "internal_error",
+    }
+}

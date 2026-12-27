@@ -67,12 +67,12 @@ INSERT INTO commercial.plan_dimensions (plan_version_id, dimension_key, kind, en
     ('plan-free-v1', 'ai.email_templates', 'switch', true, NULL, NULL);
 "#
 
-/// Migration versions 400-499 belong to the commercial module.
+/// Versions are global and ascending: YYYYMMDDNN.
 pub fn commercial_migrations() -> Vec<sql.Migration> {
     [
-        sql.Migration { version: 400, name: "commercial_create_plans", up: MIGRATION_PLANS.clone() },
-        sql.Migration { version: 401, name: "commercial_create_subscriptions", up: MIGRATION_SUBSCRIPTIONS.clone() },
-        sql.Migration { version: 402, name: "commercial_create_limits", up: MIGRATION_LIMITS.clone() },
-        sql.Migration { version: 403, name: "commercial_seed_free_plan", up: MIGRATION_FREE_PLAN.clone() },
+        sql.Migration { version: 2026122706, name: "commercial_create_plans", up: MIGRATION_PLANS.clone() },
+        sql.Migration { version: 2026122707, name: "commercial_create_subscriptions", up: MIGRATION_SUBSCRIPTIONS.clone() },
+        sql.Migration { version: 2026122708, name: "commercial_create_limits", up: MIGRATION_LIMITS.clone() },
+        sql.Migration { version: 2026122709, name: "commercial_seed_free_plan", up: MIGRATION_FREE_PLAN.clone() },
     ]
 }

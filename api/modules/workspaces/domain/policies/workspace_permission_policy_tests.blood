@@ -1,0 +1,17 @@
+namespace workspaces;
+
+test "only the owner may delete a workspace or manage billing" {
+    assert role_allows(WorkspaceRole.Owner, WorkspacePermission.DeleteWorkspace)
+    assert !role_allows(WorkspaceRole.Admin, WorkspacePermission.DeleteWorkspace)
+    assert !role_allows(WorkspaceRole.Admin, WorkspacePermission.ManageBilling)
+}
+
+test "an admin can manage members and an editor cannot" {
+    assert role_allows(WorkspaceRole.Admin, WorkspacePermission.ManageMembers)
+    assert !role_allows(WorkspaceRole.Editor, WorkspacePermission.ManageMembers)
+}
+
+test "a viewer can only view" {
+    assert role_allows(WorkspaceRole.Viewer, WorkspacePermission.ViewWorkspace)
+    assert !role_allows(WorkspaceRole.Viewer, WorkspacePermission.EditContent)
+}

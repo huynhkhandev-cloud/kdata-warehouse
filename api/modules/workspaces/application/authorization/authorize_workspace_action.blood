@@ -1,0 +1,11 @@
+namespace workspaces;
+
+/// Resolves the caller's role in a workspace and checks the permission. A user who is not a
+/// member gets `NotFound`, not `Forbidden`, so workspace existence is not disclosed.
+pub fn authorize_workspace_action(workspace_id: str, user_id: str, permission: WorkspacePermission) -> WorkspaceRole needs { sql.Db } fails { WorkspaceError } {
+    let found = find_member_role(workspace_id, user_id) catch { _ => fail WorkspaceError.Storage }
+    let .Some(role_text) = found else { fail WorkspaceError.NotFound }
+    let role = parse_role(role_text) catch { _ => fail WorkspaceError.Internal }
+    if !role_allows(role, permission) { fail WorkspaceError.Forbidden }
+    role
+}

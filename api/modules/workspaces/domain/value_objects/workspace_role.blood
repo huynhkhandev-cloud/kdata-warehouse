@@ -1,0 +1,23 @@
+namespace workspaces;
+
+@derive(Copy, Eq, Show)
+pub enum WorkspaceRole { Owner, Admin, Editor, Viewer }
+
+pub fn role_name(role: WorkspaceRole) -> str {
+    match role {
+        WorkspaceRole.Owner => "owner",
+        WorkspaceRole.Admin => "admin",
+        WorkspaceRole.Editor => "editor",
+        WorkspaceRole.Viewer => "viewer",
+    }
+}
+
+pub fn parse_role(text: str) -> WorkspaceRole fails { std.Malformed } {
+    match text {
+        "owner" => WorkspaceRole.Owner,
+        "admin" => WorkspaceRole.Admin,
+        "editor" => WorkspaceRole.Editor,
+        "viewer" => WorkspaceRole.Viewer,
+        _ => fail std.Malformed { at: 0 },
+    }
+}

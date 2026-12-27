@@ -1,0 +1,35 @@
+namespace workspaces;
+
+// Integration tests: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "creation enforces the ownership limit, provisions Free, and authorizes by role" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let owner = "user-${kernel.new_identifier()?}"
+            let tag = kernel.new_identifier()?
+            let first = create_workspace(owner, "Alpha", "alpha-${tag}-1")?
+            let _ = create_workspace(owner, "Beta", "beta-${tag}-2")?
+            let _ = create_workspace(owner, "Gamma", "gamma-${tag}-3")?
+
+            let fourth = try { let _ = create_workspace(owner, "Delta", "delta-${tag}-4")?; WorkspaceError.Internal } catch { e => e }
+            assert fourth == WorkspaceError.OwnershipLimitReached
+
+            let other_owner = "user-${kernel.new_identifier()?}"
+            let duplicate = try { let _ = create_workspace(other_owner, "Dup", "alpha-${tag}-1")?; WorkspaceError.Internal } catch { e => e }
+            assert duplicate == WorkspaceError.SlugTaken
+
+            let sub = commercial.find_subscription_by_workspace(first)?
+            assert sub.is_some()
+
+            let viewer = "user-${kernel.new_identifier()?}"
+            add_member(first, owner, viewer, "viewer")?
+            let denied = try { let _ = authorize_workspace_action(first, viewer, WorkspacePermission.ManageMembers)?; WorkspaceError.Internal } catch { e => e }
+            assert denied == WorkspaceError.Forbidden
+            let stranger = try { let _ = authorize_workspace_action(first, "nobody", WorkspacePermission.ViewWorkspace)?; WorkspaceError.Internal } catch { e => e }
+            assert stranger == WorkspaceError.NotFound
+            let second_owner = try { add_member(first, owner, viewer, "owner")?; WorkspaceError.Internal } catch { e => e }
+            assert second_owner == WorkspaceError.InvalidRole
+        }
+    }
+}

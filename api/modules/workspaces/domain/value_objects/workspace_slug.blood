@@ -1,0 +1,21 @@
+namespace workspaces;
+
+pub const MIN_SLUG_LENGTH: u64 = 3
+pub const MAX_SLUG_LENGTH: u64 = 40
+
+@derive(Copy, Eq)
+pub enum SlugFault { TooShort, TooLong, InvalidCharacter, EdgeHyphen }
+
+/// A slug is lower-case ASCII letters, digits and hyphens, not starting or ending with a hyphen.
+pub fn normalize_slug(raw: str) -> str fails { SlugFault } {
+    let slug = kernel.ascii_lowercase(raw.trim())
+    if slug.len() < MIN_SLUG_LENGTH { fail SlugFault.TooShort }
+    if slug.len() > MAX_SLUG_LENGTH { fail SlugFault.TooLong }
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { fail SlugFault.InvalidCharacter }
+    }
+    if slug.starts_with("-") || slug.ends_with("-") { fail SlugFault.EdgeHyphen }
+    slug
+}

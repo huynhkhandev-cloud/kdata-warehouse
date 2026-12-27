@@ -1,0 +1,15 @@
+namespace workspaces;
+
+fn slug_fault(raw: str) -> SlugFault {
+    try { let _ = normalize_slug(raw)?; SlugFault.TooLong } catch { e => e }
+}
+
+test "a valid slug is normalized to lower case" {
+    assert normalize_slug("  My-Team-1 ")? == "my-team-1"
+}
+
+test "invalid slugs are refused for the right reason" {
+    assert slug_fault("ab") == SlugFault.TooShort
+    assert slug_fault("has space") == SlugFault.InvalidCharacter
+    assert slug_fault("-lead") == SlugFault.EdgeHyphen
+}

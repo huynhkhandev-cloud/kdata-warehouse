@@ -1,0 +1,13 @@
+namespace workspaces;
+
+/// Adds an existing user to a workspace. Only callers holding `ManageMembers` may do this,
+/// and nobody can create a second owner through this path.
+pub fn add_member(workspace_id: str, actor_id: str, user_id: str, role_text: str) -> () needs { sql.Db } fails { WorkspaceError } {
+    let _ = authorize_workspace_action(workspace_id, actor_id, WorkspacePermission.ManageMembers)?
+    let role = parse_role(role_text) catch { _ => fail WorkspaceError.InvalidRole }
+    if role == WorkspaceRole.Owner { fail WorkspaceError.InvalidRole }
+    try { insert_member(workspace_id, user_id, role_name(role))? } catch {
+        sql.Error.UniqueViolation => fail WorkspaceError.AlreadyMember,
+        _ => fail WorkspaceError.Storage,
+    }
+}

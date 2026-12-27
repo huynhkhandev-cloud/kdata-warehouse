@@ -1,0 +1,31 @@
+namespace workspaces;
+
+/// Workspace-level permissions (subset of the registry in docs/03-saas-foundation/authorization.md).
+@derive(Copy, Eq, Show)
+pub enum WorkspacePermission {
+    ViewWorkspace,
+    UpdateWorkspace,
+    DeleteWorkspace,
+    ManageMembers,
+    ManageBilling,
+    EditContent,
+}
+
+/// Whether a role holds a permission. Roles only add: Owner has everything, Admin everything
+/// except deleting the workspace and billing, Editor can change content, Viewer can only view.
+pub fn role_allows(role: WorkspaceRole, permission: WorkspacePermission) -> bool {
+    match role {
+        WorkspaceRole.Owner => true,
+        WorkspaceRole.Admin => match permission {
+            WorkspacePermission.DeleteWorkspace => false,
+            WorkspacePermission.ManageBilling => false,
+            _ => true,
+        },
+        WorkspaceRole.Editor => match permission {
+            WorkspacePermission.ViewWorkspace => true,
+            WorkspacePermission.EditContent => true,
+            _ => false,
+        },
+        WorkspaceRole.Viewer => permission == WorkspacePermission.ViewWorkspace,
+    }
+}
