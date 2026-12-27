@@ -1,0 +1,47 @@
+namespace email;
+
+fn names_in(text: str) -> Vec<str> {
+    let pieces = std.text.split(text, "{{")
+    let names: Vec<str> = []
+    let first = true
+    for piece in pieces {
+        if first { first = false; continue }
+        let halves = std.text.split(piece, "}}")
+        if halves.len() > 1 { names.push(halves[0].trim()) }
+    }
+    names
+}
+
+fn uses_only(text: str, allowed: Vec<str>) -> bool {
+    for name in names_in(text) {
+        let known = false
+        for i in 0..allowed.len() { if allowed[i] == name { known = true } }
+        if !known { return false }
+    }
+    true
+}
+
+fn key_is_valid(key: str) -> bool {
+    if key.len() == 0 || key.len() > 40 { return false }
+    for b in std.bytes.of_str(key).view_of() {
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// Saves a workspace's own template for a key (replacing any earlier one). Requires edit rights.
+/// Every placeholder must be on the allow-list, so a saved template can always be rendered.
+pub fn save_workspace_template(workspace_id: str, actor_id: str, template_key: str, subject: str, html: str, text: str, allowed: Vec<str>) -> () needs { sql.Db, std.sys.Random } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.Suppressed,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    if !key_is_valid(template_key.clone()) { fail EmailError.MissingVariable }
+    if subject.trim().len() == 0 || subject.len() > 300 || html.trim().len() == 0 || html.len() > 200000 || text.len() > 200000 { fail EmailError.MissingVariable }
+    if !uses_only(subject.clone(), allowed.clone()) || !uses_only(html.clone(), allowed.clone()) || !uses_only(text.clone(), allowed.clone()) { fail EmailError.MissingVariable }
+    let id = kernel.new_identifier() catch { _ => fail EmailError.Internal }
+    upsert_workspace_template(id.clone(), workspace_id.clone(), template_key.clone(), subject, html, text) catch { _ => fail EmailError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.template.save", target: template_key.clone(), detail: "" }) catch { _ => fail EmailError.Storage }
+}

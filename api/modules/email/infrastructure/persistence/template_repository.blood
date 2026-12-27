@@ -7,3 +7,8 @@ pub struct TemplateRecord { pub subject_tpl: str, pub html_tpl: str, pub text_tp
 pub fn find_effective_template(workspace_id: str, template_key: str) -> Option<TemplateRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT subject_tpl, html_tpl, text_tpl FROM email.templates WHERE template_key = $template_key AND (workspace_id = $workspace_id OR workspace_id IS NULL) ORDER BY (workspace_id IS NULL) LIMIT 1".query_opt<TemplateRecord>()?
 }
+
+/// Creates or replaces the workspace's own template for the key.
+pub fn upsert_workspace_template(id: str, workspace_id: str, template_key: str, subject_tpl: str, html_tpl: str, text_tpl: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO email.templates (id, workspace_id, template_key, subject_tpl, html_tpl, text_tpl) VALUES ($id, $workspace_id, $template_key, $subject_tpl, $html_tpl, $text_tpl) ON CONFLICT (workspace_id, template_key) WHERE workspace_id IS NOT NULL DO UPDATE SET subject_tpl = EXCLUDED.subject_tpl, html_tpl = EXCLUDED.html_tpl, text_tpl = EXCLUDED.text_tpl".exec()?
+}

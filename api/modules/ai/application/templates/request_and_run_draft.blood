@@ -62,3 +62,16 @@ pub fn run_draft_request(api_key: str, model: str, draft_id: str) -> outbox.JobO
     }
     result
 }
+
+/// Turns a finished draft into the workspace's own template for `template_key`. Only a draft in
+/// state `done` can be accepted; a person chooses the key, so nothing is saved automatically.
+pub fn accept_draft(workspace_id: str, actor_id: str, draft_id: str, template_key: str) -> () needs { sql.Db, std.sys.Random } fails { AiError } {
+    let draft = read_draft(workspace_id.clone(), actor_id.clone(), draft_id)?
+    if draft.state != "done" { fail AiError.NotFound }
+    email.save_workspace_template(workspace_id, actor_id, template_key, draft.subject.clone(), draft.html_body.clone(), draft.text_body.clone(), template_variable_names()) catch {
+        email.EmailError.Suppressed => fail AiError.Forbidden,
+        email.EmailError.TemplateNotFound => fail AiError.NotFound,
+        email.EmailError.MissingVariable => fail AiError.InvalidBrief,
+        _ => fail AiError.Storage,
+    }
+}

@@ -4,6 +4,9 @@ namespace ai;
 pub struct DraftRequestBody { pub brief: str }
 
 @derive(std.Json)
+pub struct AcceptDraftBody { pub template_key: str }
+
+@derive(std.Json)
 pub struct DraftAcceptedBody { pub id: str }
 
 @derive(std.Json)
@@ -12,10 +15,12 @@ pub struct DraftStatusBody { pub id: str, pub state: str, pub subject: str, pub 
 /// Route ids 1400-1499 belong to ai.
 pub const ROUTE_REQUEST_DRAFT: u32 = 1400u32
 pub const ROUTE_READ_DRAFT: u32 = 1401u32
+pub const ROUTE_ACCEPT_DRAFT: u32 = 1402u32
 
 pub fn register_ai_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/ai/email-template-drafts", ROUTE_REQUEST_DRAFT)?
     b.add(.Get, "/v1/workspaces/{id}/ai/email-template-drafts/{draft}", ROUTE_READ_DRAFT)?
+    b.add(.Post, "/v1/workspaces/{id}/ai/email-template-drafts/{draft}/accept", ROUTE_ACCEPT_DRAFT)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 1400u32 && route_id < 1500u32 }
@@ -40,6 +45,12 @@ pub fn handle_ai_request(req: http.Request) -> http.Response needs { sql.Db, std
             let .Some(draft_id) = req.param(1) else { return error_response(AiError.NotFound) }
             let d = try { read_draft(workspace_id, caller.user_id, draft_id)? } catch { e => return error_response(e) }
             http.Response.json(200u16, DraftStatusBody { id: d.id.clone(), state: d.state.clone(), subject: d.subject.clone(), html_body: d.html_body.clone(), text_body: d.text_body.clone(), tokens_used: d.tokens_used, error_code: d.error_code.clone() })
+        },
+        ROUTE_ACCEPT_DRAFT => {
+            let .Some(draft_id) = req.param(1) else { return error_response(AiError.NotFound) }
+            let body = try { req.json<AcceptDraftBody>()? } catch { http.Answered { answer } => return answer }
+            try { accept_draft(workspace_id, caller.user_id, draft_id, body.template_key)? } catch { e => return error_response(e) }
+            http.Response.no_content()
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
