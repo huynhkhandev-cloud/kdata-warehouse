@@ -36,3 +36,9 @@ pub fn settle_in_bucket(bucket_id: str, reserved_amount: i64, consumed_amount: i
 pub fn set_current_bucket_allowance(workspace_id: str, dimension_key: str, allowance: i64) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE quotas.resource_buckets SET allowance = $allowance WHERE workspace_id = $workspace_id AND dimension_key = $dimension_key AND period_end > now()".exec()?
 }
+
+/// Lowers (or sets) the current allowance but never below what is already consumed or reserved,
+/// so a downgrade cannot violate the overcommit constraint or erase usage that already happened.
+pub fn clamp_current_bucket_allowance(workspace_id: str, dimension_key: str, allowance: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE quotas.resource_buckets SET allowance = GREATEST($allowance, consumed + reserved) WHERE workspace_id = $workspace_id AND dimension_key = $dimension_key AND period_end > now()".exec()?
+}

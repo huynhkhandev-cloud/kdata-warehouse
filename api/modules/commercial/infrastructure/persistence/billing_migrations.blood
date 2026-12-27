@@ -28,3 +28,12 @@ pub fn billing_migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 2026122723, name: "commercial_create_payments", up: MIGRATION_PAYMENTS.clone() },
     ]
 }
+
+const MIGRATION_PERIOD_END: str = r#"
+ALTER TABLE commercial.subscriptions ADD COLUMN period_end timestamptz;
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn renewal_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122729, name: "commercial_add_period_end", up: MIGRATION_PERIOD_END.clone() }]
+}

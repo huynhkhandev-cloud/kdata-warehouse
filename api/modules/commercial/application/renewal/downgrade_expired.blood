@@ -1,0 +1,43 @@
+namespace commercial;
+
+pub const PAID_PERIOD_SECONDS: i64 = 2592000
+
+fn downgrade_one(workspace_id: str) -> () needs { sql.Db } fails { CommercialError, sql.Error } {
+    // Re-checked inside the transaction: a payment may have renewed it since the list was read.
+    if !find_period_end_passed(workspace_id.clone())? { return }
+    let version = find_latest_published_version(FREE_PLAN_KEY)?
+    let .Some(free) = version else { fail CommercialError.FreePlanMissing }
+    if !switch_subscription_plan(workspace_id.clone(), free.id.clone())? { fail CommercialError.Internal }
+    clear_period(workspace_id.clone())?
+    let buckets = list_enabled_buckets(free.id.clone())?
+    for b in buckets { quotas.clamp_current_bucket_allowance(workspace_id, b.dimension_key, b.limit_value)? }
+}
+
+fn downgrade_workspace(workspace_id: str) -> () needs { sql.Db } fails { CommercialError } {
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { downgrade_one(workspace_id.clone())? }
+        })?
+    } catch {
+        CommercialError.FreePlanMissing => fail CommercialError.FreePlanMissing,
+        CommercialError.Internal => fail CommercialError.Internal,
+        _ => fail CommercialError.Storage,
+    }
+}
+
+/// Moves every workspace whose paid period has ended back to Free. Allowances drop to the Free
+/// limits but never below usage already consumed or reserved. Returns how many were downgraded.
+/// Each workspace is its own transaction, so one failure leaves the others untouched.
+pub fn downgrade_expired_subscriptions() -> u64 needs { sql.Db } {
+    let expired = list_expired_workspaces() ?? []
+    let moved: u64 = 0
+    for entry in expired {
+        let ok = try { downgrade_workspace(entry.workspace_id.clone())?; true } catch {
+            CommercialError.FreePlanMissing => false,
+            CommercialError.Storage => false,
+            CommercialError.Internal => false,
+        }
+        if ok { moved = moved + 1 }
+    }
+    moved
+}

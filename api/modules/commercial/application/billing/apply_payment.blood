@@ -17,6 +17,7 @@ fn apply_in_transaction(notice: PaymentNotice) -> PaymentOutcome needs { sql.Db 
     // A replayed provider notification must not change anything a second time.
     if !recorded { return PaymentOutcome.AlreadyApplied }
     if !switch_subscription_plan(notice.workspace_id.clone(), plan_version.id.clone())? { fail CommercialError.Internal }
+    extend_paid_period(notice.workspace_id.clone(), PAID_PERIOD_SECONDS)?
     let buckets = list_enabled_buckets(plan_version.id.clone())?
     for b in buckets { quotas.set_current_bucket_allowance(notice.workspace_id, b.dimension_key, b.limit_value)? }
     PaymentOutcome.Applied
