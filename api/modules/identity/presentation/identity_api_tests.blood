@@ -206,7 +206,16 @@ test "one session can be revoked by its owner and not by anyone else" {
                 assert http.call(.Delete, "/v1/me/sessions/${target}", "Authorization: Bearer ${a.token}").status == 204u16
                 let after = std.json.decode<SessionListBody>(std.bytes.to_str(http.call(.Get, "/v1/me/sessions", "Authorization: Bearer ${other.token}").body.as_bytes())?)?
                 assert after.sessions.len() == 1
-                assert http.call(.Delete, "/v1/me/sessions/${target}", "Authorization: Bearer ${a.token}").status == 404u16 || http.call(.Get, "/v1/me", "Authorization: Bearer ${a.token}").status == 401u16
+                // Exactly one of the user's two tokens survives. Which one depends on creation order,
+                // so find it, then check a repeat revoke from the survivor is a 404.
+                let a_alive = http.call(.Get, "/v1/me", "Authorization: Bearer ${a.token}").status == 200u16
+                let b_alive = http.call(.Get, "/v1/me", "Authorization: Bearer ${b.token}").status == 200u16
+                assert a_alive != b_alive
+                let survivor = if a_alive { a.token.clone() } else { b.token.clone() }
+                let live = std.json.decode<SessionListBody>(std.bytes.to_str(http.call(.Get, "/v1/me/sessions", "Authorization: Bearer ${survivor}").body.as_bytes())?)?
+                assert live.sessions.len() == 1
+                assert live.sessions[0].id != target
+                assert http.call(.Delete, "/v1/me/sessions/${target}", "Authorization: Bearer ${survivor}").status == 404u16
                 assert http.call(.Delete, "/v1/me/sessions/nope", "Authorization: Bearer ${other.token}").status == 404u16
             }
         }
