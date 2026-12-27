@@ -1,0 +1,15 @@
+namespace analytics;
+
+@derive(Copy, Eq, Show)
+pub enum AnalyticsError { InvalidMetric, DuplicateMetric, Forbidden, NotFound, Storage, Internal }
+
+pub fn analytics_http_status(e: AnalyticsError) -> u16 {
+    match e {
+        AnalyticsError.InvalidMetric => 422u16,
+        AnalyticsError.DuplicateMetric => 409u16,
+        AnalyticsError.Forbidden => 403u16,
+        AnalyticsError.NotFound => 404u16,
+        AnalyticsError.Storage => 503u16,
+        AnalyticsError.Internal => 500u16,
+    }
+}

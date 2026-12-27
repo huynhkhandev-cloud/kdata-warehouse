@@ -1,0 +1,32 @@
+namespace analytics;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "metrics are computed over loaded rows and refuse invalid definitions" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "An", "an-${tag}")?
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "item", type_name: "text", sensitive: false }, catalog.ColumnSpec { name: "amount", type_name: "decimal", sensitive: false }]
+            let ds = catalog.define_dataset(ws, owner, "sales", "", cols)?
+            let rows: Vec<warehouse.RowInput> = [warehouse.RowInput { cells: ["a", "10.50"] }, warehouse.RowInput { cells: ["b", "4"] }, warehouse.RowInput { cells: ["c", ""] }]
+            let _ = warehouse.load_rows(ws, owner, ds, rows)?
+
+            let count = define_metric(ws, owner, "orders", ds, "count", "")?
+            let total = define_metric(ws, owner, "revenue", ds, "sum", "amount")?
+            let biggest = define_metric(ws, owner, "largest", ds, "max", "amount")?
+            assert compute_metric(ws, owner, count)? == "3"
+            assert compute_metric(ws, owner, total)? == "14.50"
+            assert compute_metric(ws, owner, biggest)? == "10.50"
+
+            let text_col = try { let _ = define_metric(ws, owner, "bad", ds, "sum", "item")?; AnalyticsError.Internal } catch { e => e }
+            assert text_col == AnalyticsError.InvalidMetric
+            let dup = try { let _ = define_metric(ws, owner, "orders", ds, "count", "")?; AnalyticsError.Internal } catch { e => e }
+            assert dup == AnalyticsError.DuplicateMetric
+            let stranger = try { let _ = compute_metric(ws, "stranger", count.clone())?; AnalyticsError.Internal } catch { e => e }
+            assert stranger == AnalyticsError.NotFound
+        }
+    }
+}

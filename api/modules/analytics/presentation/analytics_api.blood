@@ -1,0 +1,57 @@
+namespace analytics;
+
+@derive(std.Json)
+pub struct DefineMetricBody { pub name: str, pub dataset_id: str, pub aggregation: str, pub column: str }
+
+@derive(std.Json)
+pub struct MetricBody { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str }
+
+@derive(std.Json)
+pub struct MetricListBody { pub metrics: Vec<MetricBody> }
+
+@derive(std.Json)
+pub struct MetricCreatedBody { pub id: str }
+
+@derive(std.Json)
+pub struct MetricValueBody { pub value: str }
+
+/// Route ids 1300-1399 belong to analytics.
+pub const ROUTE_DEFINE_METRIC: u32 = 1300u32
+pub const ROUTE_LIST_METRICS: u32 = 1301u32
+pub const ROUTE_COMPUTE_METRIC: u32 = 1302u32
+
+pub fn register_analytics_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/metrics", ROUTE_DEFINE_METRIC)?
+    b.add(.Get, "/v1/workspaces/{id}/metrics", ROUTE_LIST_METRICS)?
+    b.add(.Get, "/v1/workspaces/{id}/metrics/{metric}/value", ROUTE_COMPUTE_METRIC)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 1300u32 && route_id < 1400u32 }
+
+fn error_response(e: AnalyticsError) -> http.Response {
+    http.Response.error_json(analytics_http_status(e), "analytics_error", "analytics request failed")
+}
+
+pub fn handle_analytics_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(AnalyticsError.NotFound) }
+    match req.route_id() {
+        ROUTE_DEFINE_METRIC => {
+            let body = try { req.json<DefineMetricBody>()? } catch { http.Answered { answer } => return answer }
+            let id = try { define_metric(workspace_id, caller.user_id, body.name, body.dataset_id, body.aggregation, body.column)? } catch { e => return error_response(e) }
+            http.Response.json(201u16, MetricCreatedBody { id: id })
+        },
+        ROUTE_LIST_METRICS => {
+            let rows = try { list_workspace_metrics(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+            let items: Vec<MetricBody> = []
+            for r in rows { items.push(MetricBody { id: r.id.clone(), name: r.name.clone(), dataset_id: r.dataset_id.clone(), aggregation: r.aggregation.clone() }) }
+            http.Response.json(200u16, MetricListBody { metrics: items })
+        },
+        ROUTE_COMPUTE_METRIC => {
+            let .Some(metric_id) = req.param(1) else { return error_response(AnalyticsError.NotFound) }
+            let value = try { compute_metric(workspace_id, caller.user_id, metric_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, MetricValueBody { value: value })
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

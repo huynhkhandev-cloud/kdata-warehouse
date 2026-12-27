@@ -1,0 +1,23 @@
+namespace analytics;
+
+@derive(Copy, Eq, Show)
+pub enum Aggregation { Count, Sum, Min, Max }
+
+pub fn aggregation_name(a: Aggregation) -> str {
+    match a { Aggregation.Count => "count", Aggregation.Sum => "sum", Aggregation.Min => "min", Aggregation.Max => "max" }
+}
+
+pub fn parse_aggregation(text: str) -> Aggregation fails { std.Malformed } {
+    match text {
+        "count" => Aggregation.Count,
+        "sum" => Aggregation.Sum,
+        "min" => Aggregation.Min,
+        "max" => Aggregation.Max,
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+/// Count works on any dataset; the other aggregations need a numeric column.
+pub fn needs_numeric_column(a: Aggregation) -> bool { a != Aggregation.Count }
+
+pub fn is_numeric_type(type_name: str) -> bool { type_name == "integer" || type_name == "decimal" }

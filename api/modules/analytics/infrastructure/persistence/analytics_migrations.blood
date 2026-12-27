@@ -1,0 +1,19 @@
+namespace analytics;
+
+const MIGRATION_METRICS: str = r#"
+CREATE SCHEMA IF NOT EXISTS analytics;
+CREATE TABLE analytics.metrics (
+    id            text PRIMARY KEY,
+    workspace_id  text NOT NULL,
+    name          text NOT NULL,
+    dataset_id    text NOT NULL,
+    aggregation   text NOT NULL CHECK (aggregation IN ('count', 'sum', 'min', 'max')),
+    column_index  integer,
+    CONSTRAINT metric_column_rule CHECK ((aggregation = 'count') = (column_index IS NULL))
+);
+CREATE UNIQUE INDEX metrics_workspace_name_key ON analytics.metrics (workspace_id, name);
+"#
+
+pub fn analytics_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122725, name: "analytics_create_metrics", up: MIGRATION_METRICS.clone() }]
+}

@@ -1,0 +1,6 @@
+/// Semantic layer: named metrics defined once over catalog datasets and computed on demand.
+Package {
+    name: "analytics"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }, Dep { name: "kernel", source: .Path { path: "../kernel" } }, Dep { name: "catalog", source: .Path { path: "../catalog" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "warehouse", source: .Path { path: "../warehouse" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "audit", source: .Path { path: "../audit" }, caps: [.Clock, .Random] }, Dep { name: "identity", source: .Path { path: "../identity" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    test_deps: [Dep { name: "testing_support", source: .Path { path: "../testing_support" }, caps: [.Clock, .Fs, .Net, .Random] }, Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
+}

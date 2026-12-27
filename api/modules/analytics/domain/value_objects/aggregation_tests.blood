@@ -1,0 +1,9 @@
+namespace analytics;
+
+test "aggregations round trip and only non-count ones need a numeric column" {
+    assert parse_aggregation(aggregation_name(Aggregation.Sum))? == Aggregation.Sum
+    assert needs_numeric_column(Aggregation.Max)
+    assert !needs_numeric_column(Aggregation.Count)
+    assert is_numeric_type("decimal")
+    assert !is_numeric_type("text")
+}

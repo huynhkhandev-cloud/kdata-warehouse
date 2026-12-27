@@ -1,0 +1,32 @@
+namespace analytics;
+
+@derive(sql.Row)
+pub struct MetricRecord { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str, pub column_index: i64 }
+
+/// `column_index` is -1 for count metrics, stored as NULL.
+pub fn insert_metric(id: str, workspace_id: str, name: str, dataset_id: str, aggregation: str, column_index: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO analytics.metrics (id, workspace_id, name, dataset_id, aggregation, column_index) VALUES ($id, $workspace_id, $name, $dataset_id, $aggregation, CASE WHEN $column_index < 0 THEN NULL ELSE $column_index::int END)".exec()?
+}
+
+pub fn list_metrics(workspace_id: str) -> Vec<MetricRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, dataset_id, aggregation, COALESCE(column_index, -1)::bigint AS column_index FROM analytics.metrics WHERE workspace_id = $workspace_id ORDER BY name".query_as<MetricRecord>()?
+}
+
+pub fn find_metric(workspace_id: str, id: str) -> Option<MetricRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, dataset_id, aggregation, COALESCE(column_index, -1)::bigint AS column_index FROM analytics.metrics WHERE workspace_id = $workspace_id AND id = $id".query_opt<MetricRecord>()?
+}
+
+/// Aggregation runs in the database over the stored cells. The aggregation keyword is chosen
+/// from a closed set in code (never from user text), and the column position is a bound value.
+pub fn compute_aggregate(workspace_id: str, dataset_id: str, aggregation: str, column_index: i64) -> str needs { sql.Db } fails { sql.Error } {
+    if aggregation == "count" {
+        return sql"SELECT count(*)::text FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+    }
+    if aggregation == "sum" {
+        return sql"SELECT COALESCE(sum(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 0)::text FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+    }
+    if aggregation == "min" {
+        return sql"SELECT COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+    }
+    sql"SELECT COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id".scalar<str>()?
+}

@@ -1,0 +1,47 @@
+namespace analytics;
+
+fn authorize(workspace_id: str, actor_id: str, permission: workspaces.WorkspacePermission) -> () needs { sql.Db } fails { AnalyticsError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, permission) catch {
+        workspaces.WorkspaceError.Forbidden => fail AnalyticsError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail AnalyticsError.NotFound,
+        _ => fail AnalyticsError.Storage,
+    }
+}
+
+/// Defines a metric. Non-count metrics must name a numeric column of the dataset; the column is
+/// stored by position, resolved once here from the catalog.
+pub fn define_metric(workspace_id: str, actor_id: str, name: str, dataset_id: str, aggregation_text: str, column_name: str) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
+    let trimmed = name.trim()
+    if trimmed.len() == 0 || trimmed.len() > 120 { fail AnalyticsError.InvalidMetric }
+    let aggregation = parse_aggregation(aggregation_text) catch { _ => fail AnalyticsError.InvalidMetric }
+    let columns = catalog.list_columns(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    if columns.len() == 0 { fail AnalyticsError.NotFound }
+    let index: i64 = -1
+    if needs_numeric_column(aggregation) {
+        for i in 0..columns.len() {
+            if columns[i].name == column_name && is_numeric_type(columns[i].type) { index = i.to_i64() }
+        }
+        if index < 0 { fail AnalyticsError.InvalidMetric }
+    }
+    let id = kernel.new_identifier() catch { _ => fail AnalyticsError.Internal }
+    insert_metric(id.clone(), workspace_id.clone(), trimmed.clone(), dataset_id, aggregation_name(aggregation), index) catch {
+        sql.Error.UniqueViolation => fail AnalyticsError.DuplicateMetric,
+        _ => fail AnalyticsError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "metric.define", target: id.clone(), detail: trimmed.clone() }) catch { _ => fail AnalyticsError.Storage }
+    id
+}
+
+pub fn list_workspace_metrics(workspace_id: str, actor_id: str) -> Vec<MetricRecord> needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace)?
+    list_metrics(workspace_id) catch { _ => fail AnalyticsError.Storage }
+}
+
+/// Computes a metric over the dataset's current rows. Any member may read it.
+pub fn compute_metric(workspace_id: str, actor_id: str, metric_id: str) -> str needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace)?
+    let found = find_metric(workspace_id.clone(), metric_id) catch { _ => fail AnalyticsError.Storage }
+    let .Some(metric) = found else { fail AnalyticsError.NotFound }
+    compute_aggregate(workspace_id, metric.dataset_id.clone(), metric.aggregation.clone(), metric.column_index) catch { _ => fail AnalyticsError.Storage }
+}
