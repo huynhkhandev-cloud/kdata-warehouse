@@ -10,6 +10,12 @@ pub struct SourceBody { pub id: str, pub name: str, pub kind: str, pub endpoint:
 pub struct SourceListBody { pub data_sources: Vec<SourceBody> }
 
 @derive(std.Json)
+pub struct ImportLineBody { pub id: str, pub dataset_id: str, pub state: str, pub rows_loaded: i64, pub error_code: str }
+
+@derive(std.Json)
+pub struct ImportListBody { pub imports: Vec<ImportLineBody> }
+
+@derive(std.Json)
 pub struct ImportRequestBody { pub dataset_id: str }
 
 @derive(std.Json)
@@ -24,11 +30,13 @@ pub const ROUTE_LIST_SOURCES: u32 = 501u32
 pub const ROUTE_REQUEST_IMPORT: u32 = 502u32
 pub const ROUTE_READ_IMPORT: u32 = 503u32
 pub const ROUTE_DISABLE_SOURCE: u32 = 504u32
+pub const ROUTE_LIST_IMPORTS: u32 = 505u32
 
 pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/data-sources", ROUTE_REGISTER_SOURCE)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources", ROUTE_LIST_SOURCES)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_REQUEST_IMPORT)?
+    b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_LIST_IMPORTS)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports/{import}", ROUTE_READ_IMPORT)?
     b.add(.Delete, "/v1/workspaces/{id}/data-sources/{source}", ROUTE_DISABLE_SOURCE)?
 }
@@ -60,6 +68,13 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
             let body = try { req.json<ImportRequestBody>()? } catch { http.Answered { answer } => return answer }
             let id = try { request_import(workspace_id, caller.user_id, source_id, body.dataset_id, key)? } catch { e => return error_response(e) }
             http.Response.json(202u16, SourceCreatedBody { id: id })
+        },
+        ROUTE_LIST_IMPORTS => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let rows = try { list_source_imports(workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
+            let items: Vec<ImportLineBody> = []
+            for r in rows { items.push(ImportLineBody { id: r.id.clone(), dataset_id: r.dataset_id.clone(), state: r.state.clone(), rows_loaded: r.rows_loaded, error_code: r.error_code.clone() }) }
+            http.Response.json(200u16, ImportListBody { imports: items })
         },
         ROUTE_DISABLE_SOURCE => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }

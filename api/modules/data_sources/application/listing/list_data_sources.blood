@@ -9,3 +9,15 @@ pub fn list_data_sources(workspace_id: str, actor_id: str) -> Vec<SourceRecord> 
     }
     list_sources(workspace_id) catch { _ => fail DataSourceError.Storage }
 }
+
+/// Import history of one source for any member; an unknown source in this workspace is NotFound.
+pub fn list_source_imports(workspace_id: str, actor_id: str, source_id: str) -> Vec<ImportLine> needs { sql.Db } fails { DataSourceError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail DataSourceError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DataSourceError.NotFound,
+        _ => fail DataSourceError.Storage,
+    }
+    let known = list_sources(workspace_id.clone()) catch { _ => fail DataSourceError.Storage }
+    for s in known { if s.id == source_id { return list_imports_of_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } } }
+    fail DataSourceError.NotFound
+}

@@ -28,6 +28,15 @@ test "an http_json source is fetched by the worker and its rows land in the data
             let done = read_import(ws.clone(), owner.clone(), id.clone())?
             assert done.state == "done"
             assert done.rows_loaded == 2
+            let second = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "i1b")?
+            let history = list_source_imports(ws.clone(), owner.clone(), src.clone())?
+            assert history.len() == 2
+            assert history[0].id == second && history[1].id == id
+            assert history[1].state == "done" && history[1].rows_loaded == 2
+            let nobody = try { let _ = list_source_imports(ws.clone(), "stranger-${tag}", src.clone())?; DataSourceError.Internal } catch { e => e }
+            assert nobody == DataSourceError.NotFound
+            let unknown = try { let _ = list_source_imports(ws.clone(), owner.clone(), "no-such-source")?; DataSourceError.Internal } catch { e => e }
+            assert unknown == DataSourceError.NotFound
             assert warehouse.read_dataset_rows(ws.clone(), owner.clone(), ds.clone(), 10)?.len() == 2
 
             let bad = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "i2")?

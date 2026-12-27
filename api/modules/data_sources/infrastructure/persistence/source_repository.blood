@@ -20,3 +20,11 @@ pub fn disable_source(workspace_id: str, id: str) -> bool needs { sql.Db } fails
     let changed = sql"UPDATE data_sources.sources SET status = 'disabled' WHERE workspace_id = $workspace_id AND id = $id AND status = 'active'".exec()?
     changed == 1
 }
+
+@derive(sql.Row)
+pub struct ImportLine { pub id: str, pub dataset_id: str, pub state: str, pub rows_loaded: i64, pub error_code: str }
+
+/// The source's most recent imports, newest first, at most 50.
+pub fn list_imports_of_source(workspace_id: str, source_id: str) -> Vec<ImportLine> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, dataset_id, state, rows_loaded, error_code FROM data_sources.imports WHERE workspace_id = $workspace_id AND source_id = $source_id ORDER BY data_sources.imports.created_at DESC LIMIT 50".query_as<ImportLine>()?
+}
