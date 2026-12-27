@@ -17,3 +17,14 @@ pub fn delete_workspace_as(workspace_id: str, actor_id: str) -> () needs { sql.D
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "workspace.delete", target: workspace_id.clone(), detail: "" }) catch { _ => fail WorkspaceError.Storage }
     soft_delete_workspace(workspace_id) catch { _ => fail WorkspaceError.Storage }
 }
+
+/// Undoes a soft delete. Only the workspace's owner may, and a workspace that is not deleted
+/// answers NotFound. There is no retention window yet, so any deleted workspace can return.
+pub fn restore_workspace_as(workspace_id: str, actor_id: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
+    let role = find_member_role_any_status(workspace_id.clone(), actor_id.clone()) catch { _ => fail WorkspaceError.Storage }
+    let .Some(r) = role else { fail WorkspaceError.NotFound }
+    if r != "owner" { fail WorkspaceError.Forbidden }
+    let restored = restore_soft_deleted_workspace(workspace_id.clone()) catch { _ => fail WorkspaceError.Storage }
+    if !restored { fail WorkspaceError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "workspace.restore", target: workspace_id.clone(), detail: "" }) catch { _ => fail WorkspaceError.Storage }
+}

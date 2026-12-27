@@ -68,6 +68,13 @@ fn delete_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Ra
     http.Response.no_content()
 }
 
+fn restore_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    try { restore_workspace_as(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+    http.Response.no_content()
+}
+
 fn transfer_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let body = try { req.json<TransferBody>()? } catch { http.Answered { answer } => return answer }
@@ -96,6 +103,7 @@ pub fn handle_workspace_request(req: http.Request) -> http.Response needs { sql.
         ROUTE_DELETE_WORKSPACE => delete_handler(req),
         ROUTE_TRANSFER_OWNERSHIP => transfer_handler(req),
         ROUTE_READ_WORKSPACE => read_handler(req),
+        ROUTE_RESTORE_WORKSPACE => restore_handler(req),
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
 }
