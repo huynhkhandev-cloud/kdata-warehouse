@@ -10,6 +10,7 @@ pub enum IdentityError {
     InvalidCredentials,
     SessionInvalid,
     AccountDisabled,
+    TooManyAttempts,
     Storage,
     Internal,
 }
@@ -23,6 +24,7 @@ pub fn http_status_of(error: IdentityError) -> u16 {
         IdentityError.InvalidCredentials => 401u16,
         IdentityError.SessionInvalid => 401u16,
         IdentityError.AccountDisabled => 403u16,
+        IdentityError.TooManyAttempts => 429u16,
         IdentityError.Storage => 503u16,
         IdentityError.Internal => 500u16,
     }
@@ -37,6 +39,7 @@ pub fn error_code_of(error: IdentityError) -> str {
         IdentityError.InvalidCredentials => "invalid_credentials",
         IdentityError.SessionInvalid => "session_invalid",
         IdentityError.AccountDisabled => "account_disabled",
+        IdentityError.TooManyAttempts => "too_many_attempts",
         IdentityError.Storage => "storage_unavailable",
         IdentityError.Internal => "internal_error",
     }

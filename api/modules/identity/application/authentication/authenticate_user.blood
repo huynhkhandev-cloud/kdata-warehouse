@@ -9,18 +9,32 @@ pub struct IssuedSession {
 /// Verifies credentials and opens a session. Unknown email, wrong password and malformed
 /// hash all return `InvalidCredentials`, and the unknown-email path still spends one hash
 /// computation so response time does not reveal which emails exist.
+/// After this many failed sign-ins for one email inside the window, sign-in is refused for it.
+pub const MAX_LOGIN_FAILURES: i64 = 10
+pub const LOGIN_FAILURE_WINDOW_SECONDS: i64 = 900
+
+/// Counts a failure and returns the credentials error. If recording fails, the caller still sees
+/// `InvalidCredentials`, never a different answer that would reveal the throttle state.
+fn failed_login(email: str) -> IdentityError needs { sql.Db } {
+    let _ = record_login_failure(email) ?? ()
+    IdentityError.InvalidCredentials
+}
+
 pub fn authenticate_user(raw_email: str, password: str, cost: PasswordHashCost) -> IssuedSession
     needs { sql.Db, std.sys.Random }
     fails { IdentityError }
 {
     let email = normalize_email(raw_email) catch { _ => fail IdentityError.InvalidCredentials }
-    let found = find_user_by_email(email) catch { _ => fail IdentityError.Storage }
+    let recent = count_recent_login_failures(email.clone(), LOGIN_FAILURE_WINDOW_SECONDS) catch { _ => fail IdentityError.Storage }
+    if recent >= MAX_LOGIN_FAILURES { fail IdentityError.TooManyAttempts }
+    let found = find_user_by_email(email.clone()) catch { _ => fail IdentityError.Storage }
     let .Some(user) = found else {
         let _ = hash_password(password, cost)?
-        fail IdentityError.InvalidCredentials
+        fail failed_login(email)
     }
-    if !verify_password(password, user.password_hash) { fail IdentityError.InvalidCredentials }
+    if !verify_password(password, user.password_hash) { fail failed_login(email) }
     if user.status != "active" { fail IdentityError.AccountDisabled }
+    let _ = clear_login_failures(email.clone()) ?? ()
     let token = kernel.new_secret_token() catch { _ => fail IdentityError.Internal }
     let session_id = kernel.new_identifier() catch { _ => fail IdentityError.Internal }
     insert_session(session_id, user.id, hash_session_token(token), SESSION_LIFETIME_SECONDS) catch { _ => fail IdentityError.Storage }

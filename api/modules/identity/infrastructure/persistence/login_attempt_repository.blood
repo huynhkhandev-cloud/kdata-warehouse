@@ -1,0 +1,28 @@
+namespace identity;
+
+const MIGRATION_LOGIN_ATTEMPTS: str = r#"
+CREATE TABLE identity.login_failures (
+    id         bigserial PRIMARY KEY,
+    email      text NOT NULL,
+    failed_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX login_failures_email_time_idx ON identity.login_failures (email, failed_at);
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn login_throttle_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122736, name: "identity_create_login_failures", up: MIGRATION_LOGIN_ATTEMPTS.clone() }]
+}
+
+/// Failed sign-ins for this normalized email inside the throttle window.
+pub fn count_recent_login_failures(email: str, window_seconds: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM identity.login_failures WHERE email = $email AND failed_at > now() - ($window_seconds * interval '1 second')".scalar<i64>()?
+}
+
+pub fn record_login_failure(email: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO identity.login_failures (email) VALUES ($email)".exec()?
+}
+
+pub fn clear_login_failures(email: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM identity.login_failures WHERE email = $email".exec()?
+}

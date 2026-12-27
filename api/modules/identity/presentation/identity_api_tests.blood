@@ -100,3 +100,29 @@ test "changing the password needs the current one and ends every session" {
     }
 }
 
+test "repeated wrong passwords lock sign-in for that email, and a success resets the count" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            provide { IdentityTestApp } {
+                let email = "user-${kernel.new_identifier()?}@example.com"
+                let _ = http.call(.Post, "/v1/auth/register", "", register_body(email))
+                for _i in 0..9 {
+                    assert http.call(.Post, "/v1/auth/login", "", login_body(email, "wrong password!")).status == 401u16
+                }
+                // Nine failures: the right password still works and clears the count.
+                assert http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery")).status == 200u16
+                for _j in 0..10 {
+                    assert http.call(.Post, "/v1/auth/login", "", login_body(email, "wrong password!")).status == 401u16
+                }
+                let locked = http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery"))
+                assert locked.status == 429u16
+                // Another email is unaffected.
+                let other = "user-${kernel.new_identifier()?}@example.com"
+                let _ = http.call(.Post, "/v1/auth/register", "", register_body(other))
+                assert http.call(.Post, "/v1/auth/login", "", login_body(other, "correct horse battery")).status == 200u16
+            }
+        }
+    }
+}
+
