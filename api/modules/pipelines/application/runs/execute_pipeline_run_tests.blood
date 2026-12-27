@@ -34,6 +34,8 @@ test "a run copies rows into the target dataset, succeeds once, and a stepless r
             let .Some(record) = find_run(bare_run.clone())? else { fail PipelineError.Internal }
             assert record.state == "failed"
             assert record.failure_reason == "no_copy_step"
+            let ledger = quotas.read_usage_events(ws, 10, 0)?
+            assert ledger.len() == 1 && ledger[0].dimension_key == RUN_QUOTA_DIMENSION && ledger[0].quantity == 1
             let listed = list_pipeline_runs(ws, owner, bare)?
             assert listed[0].failure_reason == "no_copy_step"
 
