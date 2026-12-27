@@ -20,3 +20,9 @@ pub fn cancel_subscription_at_period_end(workspace_id: str) -> bool needs { sql.
 pub fn resume_subscription(workspace_id: str) -> bool needs { sql.Db } fails { CommercialError } {
     resume_scheduled_subscription(workspace_id) catch { _ => fail CommercialError.Storage }
 }
+
+/// What the workspace's current plan version grants, ordered by dimension key. Callers check
+/// membership first. Per-workspace overrides do not exist yet, so this is the plan as published.
+pub fn read_workspace_entitlements(workspace_id: str) -> Vec<EntitlementRow> needs { sql.Db } fails { CommercialError } {
+    list_workspace_entitlements(workspace_id) catch { _ => fail CommercialError.Storage }
+}

@@ -87,3 +87,11 @@ pub fn resume_scheduled_subscription(workspace_id: str) -> bool needs { sql.Db }
     let changed = sql"UPDATE commercial.subscriptions SET state = 'active' WHERE workspace_id = $workspace_id AND state = 'cancel_scheduled' AND period_end IS NOT NULL AND period_end > now()".exec()?
     changed == 1
 }
+
+@derive(sql.Row)
+pub struct EntitlementRow { pub dimension_key: str, pub kind: str, pub enabled: bool, pub limit_value: i64, pub period_seconds: i64 }
+
+/// The dimensions of the plan version the workspace is pinned to; a missing limit reads as -1.
+pub fn list_workspace_entitlements(workspace_id: str) -> Vec<EntitlementRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT d.dimension_key AS dimension_key, d.kind AS kind, d.enabled AS enabled, COALESCE(d.limit_value, -1)::bigint AS limit_value, COALESCE(d.period_seconds, 0)::bigint AS period_seconds FROM commercial.subscriptions s JOIN commercial.plan_dimensions d ON d.plan_version_id = s.plan_version_id WHERE s.workspace_id = $workspace_id ORDER BY d.dimension_key".query_as<EntitlementRow>()?
+}

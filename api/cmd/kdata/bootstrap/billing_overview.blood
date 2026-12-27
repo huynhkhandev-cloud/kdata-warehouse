@@ -127,3 +127,30 @@ pub fn handle_provider_types(req: http.Request) -> http.Response needs { sql.Db 
     for t in email.provider_type_catalog() { lines.push(ProviderTypeLine { kind: t.kind.clone(), label: t.label.clone(), configure_path: t.configure_path.clone(), fields: t.fields.clone() }) }
     http.Response.json(200u16, ProviderTypeListBody { provider_types: lines })
 }
+
+pub const ROUTE_ENTITLEMENTS: u32 = 1209u32
+
+@derive(std.Json)
+pub struct EntitlementsBody { pub plan_key: str, pub entitlements: Vec<PlanDimensionLine> }
+
+pub fn register_entitlements_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/workspaces/{id}/entitlements", ROUTE_ENTITLEMENTS)?
+}
+
+/// What the workspace's plan grants (switches, limits, buckets). Any member may read it; a
+/// non-member gets 404.
+pub fn handle_entitlements(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return billing_not_found() }
+    let role = workspaces.find_member_role_any_status(workspace_id.clone(), caller.user_id.clone()) ?? .None
+    let .Some(_) = role else { return billing_not_found() }
+    let rows = try { commercial.read_workspace_entitlements(workspace_id.clone())? } catch {
+        commercial.CommercialError.FreePlanMissing => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+        commercial.CommercialError.Storage => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+        commercial.CommercialError.Internal => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+    }
+    let lines: Vec<PlanDimensionLine> = []
+    for r in rows { lines.push(PlanDimensionLine { key: r.dimension_key.clone(), kind: r.kind.clone(), enabled: r.enabled, limit_value: r.limit_value, period_seconds: r.period_seconds }) }
+    let plan = commercial.workspace_plan_key(workspace_id) ?? ""
+    http.Response.json(200u16, EntitlementsBody { plan_key: plan, entitlements: lines })
+}

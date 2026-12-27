@@ -24,6 +24,15 @@ test "a new workspace reads its free subscription and published plans list free 
             let ws = workspaces.create_workspace(owner.clone(), "Sub", "sub-${tag}")?
             let .Some(view) = commercial.find_subscription_view(ws.clone())? else { fail commercial.CommercialError.FreePlanMissing }
             assert view.plan_key == "free" && view.state == "active" && view.period_end == ""
+            let free_grants = commercial.read_workspace_entitlements(ws.clone())?
+            assert free_grants.len() == 5
+            let custom_free = commercial.workspace_has_feature(ws.clone(), "email.custom_provider")
+            let _ = commercial.apply_payment(commercial.PaymentNotice { transaction_id: "tx-${tag}", workspace_id: ws.clone(), plan_key: "pro", amount_minor: 100 })?
+            let pro_grants = commercial.read_workspace_entitlements(ws.clone())?
+            assert pro_grants.len() == 5 && !custom_free && commercial.workspace_has_feature(ws.clone(), "email.custom_provider")
+            let differs = false
+            for i in 0..5 { if free_grants[i].limit_value != pro_grants[i].limit_value || free_grants[i].enabled != pro_grants[i].enabled { differs = true } }
+            assert differs
             let plans = group_plan_rows(commercial.list_published_plan_dimensions()?)
             let has_free = false
             let has_pro = false
