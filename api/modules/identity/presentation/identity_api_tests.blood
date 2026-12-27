@@ -154,3 +154,25 @@ test "guessing the current password through password change is throttled" {
     }
 }
 
+test "logging out everywhere ends every session of the caller and no one else's" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            provide { IdentityTestApp } {
+                let mine = "user-${kernel.new_identifier()?}@example.com"
+                let theirs = "user-${kernel.new_identifier()?}@example.com"
+                let _ = http.call(.Post, "/v1/auth/register", "", register_body(mine))
+                let _ = http.call(.Post, "/v1/auth/register", "", register_body(theirs))
+                let a = std.json.decode<LoginResponseBody>(std.bytes.to_str(http.call(.Post, "/v1/auth/login", "", login_body(mine, "correct horse battery")).body.as_bytes())?)?
+                let b = std.json.decode<LoginResponseBody>(std.bytes.to_str(http.call(.Post, "/v1/auth/login", "", login_body(mine, "correct horse battery")).body.as_bytes())?)?
+                let other = std.json.decode<LoginResponseBody>(std.bytes.to_str(http.call(.Post, "/v1/auth/login", "", login_body(theirs, "correct horse battery")).body.as_bytes())?)?
+                assert http.call(.Post, "/v1/auth/logout-all", "").status == 401u16
+                assert http.call(.Post, "/v1/auth/logout-all", "Authorization: Bearer ${a.token}").status == 204u16
+                assert http.call(.Get, "/v1/me", "Authorization: Bearer ${a.token}").status == 401u16
+                assert http.call(.Get, "/v1/me", "Authorization: Bearer ${b.token}").status == 401u16
+                assert http.call(.Get, "/v1/me", "Authorization: Bearer ${other.token}").status == 200u16
+            }
+        }
+    }
+}
+

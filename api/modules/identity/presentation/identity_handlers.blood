@@ -30,6 +30,12 @@ fn change_password_handler(req: http.Request, cost: PasswordHashCost) -> http.Re
     http.Response.no_content()
 }
 
+fn logout_all_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { authenticate_request(req)? } catch { e => return identity_error_response(e) }
+    try { revoke_all_sessions_of_user(caller.user_id)? } catch { _ => return identity_error_response(IdentityError.Storage) }
+    http.Response.no_content()
+}
+
 /// Dispatches an identity route. Handlers stay thin: parse, call one use case, map the result.
 pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
     match req.route_id() {
@@ -37,6 +43,7 @@ pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> htt
         ROUTE_LOGIN => login_handler(req, cost),
         ROUTE_LOGOUT => logout_handler(req),
         ROUTE_ME => me_handler(req),
+        ROUTE_LOGOUT_ALL => logout_all_handler(req),
         ROUTE_CHANGE_PASSWORD => change_password_handler(req, cost),
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
