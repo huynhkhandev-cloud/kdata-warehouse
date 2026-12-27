@@ -31,4 +31,4 @@ Implemented and committed (not pushed): `kernel`; `identity` (registration, sess
 
 Open architecture issue: application use cases call repository functions in the same package, so the application layer is not isolated from persistence by the compiler. Repositories should become `service` ports with `Postgres` and in-memory layers.
 
-Not started: warehouse storage, catalog, analytics/semantic layer, AI, platform admin, SePay billing, entitlement snapshots, real email provider adapters, the outbox worker process, and HTTP routes for audit, email, data sources and pipelines.
+Not started: warehouse storage, catalog, analytics/semantic layer, AI, platform admin, SePay billing, entitlement snapshots, real email provider adapters, the outbox worker process, and HTTP routes for audit and email. Data source and pipeline routes exist and were exercised with curl; a pipeline run only reaches `queued`.

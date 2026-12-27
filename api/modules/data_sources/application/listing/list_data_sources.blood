@@ -1,0 +1,11 @@
+namespace data_sources;
+
+/// Lists a workspace's sources for any member; credentials are never included.
+pub fn list_data_sources(workspace_id: str, actor_id: str) -> Vec<SourceRecord> needs { sql.Db } fails { DataSourceError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail DataSourceError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DataSourceError.NotFound,
+        _ => fail DataSourceError.Storage,
+    }
+    list_sources(workspace_id) catch { _ => fail DataSourceError.Storage }
+}

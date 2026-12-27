@@ -1,0 +1,47 @@
+namespace data_sources;
+
+@derive(std.Json)
+pub struct RegisterSourceBody { pub name: str, pub kind: str, pub endpoint: str, pub secret: str }
+
+@derive(std.Json)
+pub struct SourceBody { pub id: str, pub name: str, pub kind: str, pub endpoint: str, pub status: str }
+
+@derive(std.Json)
+pub struct SourceListBody { pub data_sources: Vec<SourceBody> }
+
+@derive(std.Json)
+pub struct SourceCreatedBody { pub id: str }
+
+/// Route ids 500-599 belong to data sources.
+pub const ROUTE_REGISTER_SOURCE: u32 = 500u32
+pub const ROUTE_LIST_SOURCES: u32 = 501u32
+
+pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/data-sources", ROUTE_REGISTER_SOURCE)?
+    b.add(.Get, "/v1/workspaces/{id}/data-sources", ROUTE_LIST_SOURCES)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 500u32 && route_id < 600u32 }
+
+fn error_response(e: DataSourceError) -> http.Response {
+    http.Response.error_json(data_source_http_status(e), "data_source_error", "data source request failed")
+}
+
+pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(DataSourceError.NotFound) }
+    match req.route_id() {
+        ROUTE_REGISTER_SOURCE => {
+            let body = try { req.json<RegisterSourceBody>()? } catch { http.Answered { answer } => return answer }
+            let id = try { register_data_source(master_key, workspace_id, caller.user_id, body.name, body.kind, body.endpoint, body.secret)? } catch { e => return error_response(e) }
+            http.Response.json(201u16, SourceCreatedBody { id: id })
+        },
+        ROUTE_LIST_SOURCES => {
+            let rows = try { list_data_sources(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+            let items: Vec<SourceBody> = []
+            for r in rows { items.push(SourceBody { id: r.id.clone(), name: r.name.clone(), kind: r.kind.clone(), endpoint: r.endpoint.clone(), status: r.status.clone() }) }
+            http.Response.json(200u16, SourceListBody { data_sources: items })
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

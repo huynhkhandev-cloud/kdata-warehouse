@@ -5,14 +5,17 @@ namespace kdata;
 pub struct RuntimeConfig {
     pub database_url: str,
     pub http_port: u16,
+    /// 32-byte key that seals stored credentials, supplied as 64 hex characters.
+    pub master_key: Vec<u8>,
 }
 
 pub const DATABASE_URL_ENV: str = "KDATA_DATABASE_URL"
 pub const HTTP_PORT_ENV: str = "KDATA_HTTP_PORT"
+pub const MASTER_KEY_ENV: str = "KDATA_MASTER_KEY"
 const DEFAULT_HTTP_PORT: u16 = 8080u16
 
 @derive(Copy, Eq, Show)
-pub enum ConfigFault { MissingDatabaseUrl, InvalidHttpPort }
+pub enum ConfigFault { MissingDatabaseUrl, InvalidHttpPort, InvalidMasterKey }
 
 pub fn load_runtime_config() -> RuntimeConfig needs { std.sys.Env } fails { ConfigFault } {
     let .Some(url) = std.sys.Env.var(DATABASE_URL_ENV) else { fail ConfigFault.MissingDatabaseUrl }
@@ -24,5 +27,8 @@ pub fn load_runtime_config() -> RuntimeConfig needs { std.sys.Env } fails { Conf
             n.to_u16()
         },
     }
-    RuntimeConfig { database_url: url, http_port: port }
+    let .Some(key_hex) = std.sys.Env.var(MASTER_KEY_ENV) else { fail ConfigFault.InvalidMasterKey }
+    let key = kernel.hex_decode(key_hex) catch { _ => fail ConfigFault.InvalidMasterKey }
+    if key.len() != 32 { fail ConfigFault.InvalidMasterKey }
+    RuntimeConfig { database_url: url, http_port: port, master_key: key }
 }

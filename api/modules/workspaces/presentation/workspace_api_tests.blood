@@ -50,6 +50,8 @@ test "workspace API requires authentication, enforces ownership and role permiss
                 assert listed.status == 200u16
                 assert std.bytes.to_str(listed.body.as_bytes())?.contains("api-${tag}")
 
+                let unauth_member = http.call(.Post, "/v1/workspaces/anything/members", "", "{\"user_id\":\"u\",\"role\":\"viewer\"}")
+                assert unauth_member.status == 401u16
                 let missing = http.call(.Post, "/v1/workspaces/does-not-exist/members", auth, "{\"user_id\":\"u\",\"role\":\"viewer\"}")
                 assert missing.status == 404u16
             }

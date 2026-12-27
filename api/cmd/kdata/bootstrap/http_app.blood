@@ -1,11 +1,19 @@
 namespace kdata;
 
+fn master_key_or_empty() -> Vec<u8> needs { std.sys.Env } {
+    let text = std.sys.Env.var(MASTER_KEY_ENV) ?? ""
+    kernel.hex_decode(text) ?? []
+}
+
 /// The public API: every module's routes, dispatched to its handlers by route-id range.
-/// Password hashing uses the production Argon2id cost.
-layer KdataApp: http.App needs { sql.Db, std.sys.Random } {
+/// Startup validated the master key, so an empty key here only happens if the environment
+/// changes after boot, in which case sealing fails closed.
+layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         identity.register_identity_routes(mut b)?
         workspaces.register_workspace_routes(mut b)?
+        data_sources.register_data_source_routes(mut b)?
+        pipelines.register_pipeline_routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -13,6 +21,8 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random } {
         let route = req.route_id()
         if identity.owns_route(route) { return identity.handle_identity_request(req, identity.production_cost()) }
         if workspaces.owns_route(route) { return workspaces.handle_workspace_request(req) }
+        if data_sources.owns_route(route) { return data_sources.handle_data_source_request(req, master_key_or_empty()) }
+        if pipelines.owns_route(route) { return pipelines.handle_pipeline_request(req) }
         http.Response.error_json(404u16, "not_found", "route not found")
     }
 }

@@ -1,0 +1,42 @@
+namespace pipelines;
+
+@derive(std.Json)
+pub struct CreatePipelineBody { pub name: str, pub source_id: str }
+
+@derive(std.Json)
+pub struct IdBody { pub id: str }
+
+/// Route ids 600-699 belong to pipelines.
+pub const ROUTE_CREATE_PIPELINE: u32 = 600u32
+pub const ROUTE_START_RUN: u32 = 601u32
+
+pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/pipelines", ROUTE_CREATE_PIPELINE)?
+    b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_START_RUN)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 600u32 && route_id < 700u32 }
+
+fn error_response(e: PipelineError) -> http.Response {
+    http.Response.error_json(pipeline_http_status(e), "pipeline_error", "pipeline request failed")
+}
+
+/// Starting a run requires an `Idempotency-Key` header so client retries never start two runs.
+pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(PipelineError.NotFound) }
+    match req.route_id() {
+        ROUTE_CREATE_PIPELINE => {
+            let body = try { req.json<CreatePipelineBody>()? } catch { http.Answered { answer } => return answer }
+            let id = try { create_pipeline(workspace_id, caller.user_id, body.name, body.source_id)? } catch { e => return error_response(e) }
+            http.Response.json(201u16, IdBody { id: id })
+        },
+        ROUTE_START_RUN => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let .Some(key) = req.header("idempotency-key") else { return http.Response.error_json(400u16, "idempotency_key_required", "Idempotency-Key header is required") }
+            let id = try { start_pipeline_run(workspace_id, caller.user_id, pipeline_id, key)? } catch { e => return error_response(e) }
+            http.Response.json(202u16, IdBody { id: id })
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

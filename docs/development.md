@@ -70,6 +70,7 @@ docker run -d --name kdata-pg-dev -p 54329:5432 -e POSTGRES_PASSWORD=<choose-a-l
 
 ```bash
 export KDATA_DATABASE_URL="postgres://postgres:<password>@127.0.0.1:54329/kdata_ops"
+export KDATA_MASTER_KEY="$(openssl rand -hex 32)"   # seals stored credentials; keep it stable per environment
 cd api/cmd/kdata && blood run -- migrate   # applies pending migrations of every module
 cd api/cmd/kdata && blood run -- serve     # HTTP API on KDATA_HTTP_PORT (default 8080)
 ```
