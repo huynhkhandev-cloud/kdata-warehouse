@@ -1,0 +1,6 @@
+namespace quotas;
+
+/// Technical failures of quota operations. Business denials are `QuotaDecision` values,
+/// never errors, so a denied request is distinguishable from a broken one.
+@derive(Copy, Eq, Show)
+pub enum QuotaError { Storage, Internal, UnknownReservation }

@@ -1,0 +1,12 @@
+namespace quotas;
+
+/// Appends one usage fact. The unique idempotency key makes a replay a no-op; the return
+/// value says whether this call recorded it.
+pub fn record_usage_event(id: str, workspace_id: str, dimension_key: str, quantity: i64, idempotency_key: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"INSERT INTO quotas.usage_events (id, workspace_id, dimension_key, quantity, idempotency_key) VALUES ($id, $workspace_id, $dimension_key, $quantity, $idempotency_key) ON CONFLICT (workspace_id, idempotency_key) DO NOTHING".exec()?
+    changed == 1
+}
+
+pub fn sum_usage_since_period_start(workspace_id: str, dimension_key: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(SUM(quantity), 0)::bigint FROM quotas.usage_events WHERE workspace_id = $workspace_id AND dimension_key = $dimension_key AND occurred_at >= date_trunc('month', now())".scalar<i64>()?
+}

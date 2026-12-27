@@ -1,0 +1,64 @@
+namespace quotas;
+
+pub struct ReservationResult {
+    pub decision: QuotaDecision,
+    /// Present only when the decision permits the operation.
+    pub reservation_id: Option<str>,
+}
+
+/// Facts the entitlement layer supplies for one dimension (plan switch and subscription state).
+pub struct ReservationRequest {
+    pub workspace_id: str,
+    pub dimension_key: str,
+    pub amount: i64,
+    pub idempotency_key: str,
+    pub feature_entitled: bool,
+    pub subscription_active: bool,
+    pub warning_percent: i64,
+}
+
+fn denied(decision: QuotaDecision) -> ReservationResult {
+    ReservationResult { decision: decision, reservation_id: .None }
+}
+
+fn reserve_in_transaction(request: ReservationRequest) -> ReservationResult needs { sql.Db, std.sys.Random } fails { sql.Error, QuotaError } {
+    if find_reservation_by_key(request.workspace_id, request.idempotency_key)? is .Some(existing) {
+        // Replay: same key, same answer, no second reservation.
+        return ReservationResult { decision: QuotaDecision.Allowed, reservation_id: .Some(existing.id) }
+    }
+    let .Some(bucket) = find_current_bucket(request.workspace_id, request.dimension_key)? else {
+        return denied(QuotaDecision.FeatureNotEntitled)
+    }
+    let decision = evaluate_quota(QuotaCheckInput {
+        infrastructure_available: true,
+        subscription_active: request.subscription_active,
+        feature_entitled: request.feature_entitled,
+        bucket: QuotaBucket { allowance: bucket.allowance, consumed: bucket.consumed, reserved: bucket.reserved },
+        amount: request.amount,
+        warning_percent: request.warning_percent,
+    })
+    if !permits_operation(decision) { return denied(decision) }
+    if !reserve_in_bucket(bucket.id, request.amount)? { return denied(QuotaDecision.QuotaExhausted) }
+    let id = kernel.new_identifier() catch { _ => fail QuotaError.Internal }
+    insert_reservation(id, request.workspace_id, bucket.id, request.amount, request.idempotency_key)?
+    ReservationResult { decision: decision, reservation_id: .Some(id) }
+}
+
+/// Reserves quota atomically. The bucket update is guarded in SQL, so concurrent callers can
+/// never commit more than the allowance; the idempotency key makes retries return the same
+/// reservation. A denial is a normal result, not an error.
+pub fn reserve_quota(request: ReservationRequest) -> ReservationResult needs { sql.Db, std.sys.Random } fails { QuotaError } {
+    try {
+        sql.tx(|mut tx: sql.Tx| -> ReservationResult {
+            provide { sql.InTx(tx.id()) } { reserve_in_transaction(request)? }
+        })?
+    } catch {
+        sql.Error.UniqueViolation => {
+            // A concurrent caller won the same idempotency key; return its reservation.
+            let existing = find_reservation_by_key(request.workspace_id, request.idempotency_key) catch { _ => fail QuotaError.Storage }
+            let .Some(found) = existing else { fail QuotaError.Storage }
+            ReservationResult { decision: QuotaDecision.Allowed, reservation_id: .Some(found.id) }
+        },
+        _ => fail QuotaError.Storage,
+    }
+}

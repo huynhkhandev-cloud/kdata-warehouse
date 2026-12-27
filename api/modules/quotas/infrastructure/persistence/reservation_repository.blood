@@ -1,0 +1,23 @@
+namespace quotas;
+
+@derive(sql.Row)
+pub struct ReservationRecord {
+    pub id: str,
+    pub bucket_id: str,
+    pub amount: i64,
+    pub state: str,
+}
+
+pub fn find_reservation_by_key(workspace_id: str, idempotency_key: str) -> Option<ReservationRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, bucket_id, amount, state FROM quotas.reservations WHERE workspace_id = $workspace_id AND idempotency_key = $idempotency_key".query_opt<ReservationRecord>()?
+}
+
+pub fn insert_reservation(id: str, workspace_id: str, bucket_id: str, amount: i64, idempotency_key: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO quotas.reservations (id, workspace_id, bucket_id, amount, state, idempotency_key) VALUES ($id, $workspace_id, $bucket_id, $amount, 'reserved', $idempotency_key)".exec()?
+}
+
+/// Settles a reservation exactly once: only a row still in `reserved` changes. The returned
+/// record is empty when it was already settled, which makes commit and release idempotent.
+pub fn settle_reservation(id: str, new_state: str) -> Option<ReservationRecord> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE quotas.reservations SET state = $new_state, settled_at = now() WHERE id = $id AND state = 'reserved' RETURNING id, bucket_id, amount, state".returning_opt<ReservationRecord>()?
+}

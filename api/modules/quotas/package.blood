@@ -1,5 +1,6 @@
 /// Quota and entitlement decisions. Domain code is pure: no capabilities.
 Package {
     name: "quotas"
-    caps: []
+    deps: [Dep { name: "kernel", source: .Path { path: "../kernel" } }, Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    test_deps: [Dep { name: "testing_support", source: .Path { path: "../testing_support" }, caps: [.Clock, .Fs, .Net, .Random] }, Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
 }

@@ -26,12 +26,11 @@ fn login_body(email: str, password: str) -> str {
     "{\"email\":\"${email}\",\"password\":\"${password}\"}"
 }
 
-// One test only: sql.migrate allows a single migrator at a time, so parallel tests would collide.
+// Requires `kdata migrate` to have been run against the test database.
 test "register, login, profile, logout and validation through the HTTP API" {
     provide { std.sys.Host } {
         let .Some(cfg) = testing_support.test_pool_config()? else { return }
         provide { sql.pg.Open(cfg), std.sys.Random.Live } {
-            let _ = sql.migrate(identity_migrations())?
             provide { IdentityTestApp } {
                 let email = "user-${kernel.new_identifier()?}@example.com"
 

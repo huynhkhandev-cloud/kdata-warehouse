@@ -1,0 +1,41 @@
+namespace quotas;
+
+fn settle_in_transaction(reservation_id: str, final_state: str, consumed_amount: i64, workspace_id: str, dimension_key: str, usage_key: str) -> () needs { sql.Db, std.sys.Random } fails { sql.Error, QuotaError } {
+    let .Some(settled) = settle_reservation(reservation_id, final_state)? else {
+        // Already settled: committing or releasing twice is a no-op.
+        return
+    }
+    settle_in_bucket(settled.bucket_id, settled.amount, consumed_amount)?
+    if consumed_amount > 0 {
+        let event_id = kernel.new_identifier() catch { _ => fail QuotaError.Internal }
+        let _ = record_usage_event(event_id, workspace_id, dimension_key, consumed_amount, usage_key)?
+    }
+}
+
+/// Turns a reservation into consumption using the actual amount (never more than reserved is
+/// guaranteed by the caller passing the real use; the bucket constraint rejects overshoot).
+/// Idempotent: a second commit of the same reservation changes nothing.
+pub fn commit_reservation(reservation_id: str, workspace_id: str, dimension_key: str, actual_amount: i64) -> () needs { sql.Db, std.sys.Random } fails { QuotaError } {
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                settle_in_transaction(reservation_id, "committed", actual_amount, workspace_id, dimension_key, "reservation:${reservation_id}")?
+            }
+        })?
+    } catch {
+        _ => fail QuotaError.Storage,
+    }
+}
+
+/// Returns an unused reservation to the bucket without consuming. Idempotent.
+pub fn release_reservation(reservation_id: str, workspace_id: str, dimension_key: str) -> () needs { sql.Db, std.sys.Random } fails { QuotaError } {
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                settle_in_transaction(reservation_id, "released", 0, workspace_id, dimension_key, "reservation:${reservation_id}")?
+            }
+        })?
+    } catch {
+        _ => fail QuotaError.Storage,
+    }
+}

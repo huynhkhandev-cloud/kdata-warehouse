@@ -1,0 +1,78 @@
+namespace quotas;
+
+// Integration tests: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+// Without the variable they return early; CI always sets it.
+
+fn request_for(workspace: str, key: str, amount: i64) -> ReservationRequest {
+    ReservationRequest {
+        workspace_id: workspace.clone(),
+        dimension_key: "email.send:monthly_accepted",
+        amount: amount,
+        idempotency_key: key.clone(),
+        feature_entitled: true,
+        subscription_active: true,
+        warning_percent: 80,
+    }
+}
+
+test "reservations never exceed the allowance and settle idempotently" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let workspace = "ws-${kernel.new_identifier()?}"
+            create_bucket(kernel.new_identifier()?, workspace, "email.send:monthly_accepted", 5, 2592000)?
+
+            let first = reserve_quota(request_for(workspace, "k1", 3))?
+            assert permits_operation(first.decision)
+            let replay = reserve_quota(request_for(workspace, "k1", 3))?
+            assert replay.reservation_id == first.reservation_id
+
+            let too_much = reserve_quota(request_for(workspace, "k2", 3))?
+            assert too_much.decision == QuotaDecision.QuotaExhausted
+            assert too_much.reservation_id.is_none()
+
+            let fits = reserve_quota(request_for(workspace, "k3", 2))?
+            assert permits_operation(fits.decision)
+            let full = reserve_quota(request_for(workspace, "k4", 1))?
+            assert full.decision == QuotaDecision.QuotaExhausted
+
+            let .Some(first_id) = first.reservation_id else { fail QuotaError.Internal }
+            release_reservation(first_id, workspace, "email.send:monthly_accepted")?
+            release_reservation(first_id, workspace, "email.send:monthly_accepted")?
+            let after_release = reserve_quota(request_for(workspace, "k5", 3))?
+            assert permits_operation(after_release.decision)
+
+            let .Some(second_id) = fits.reservation_id else { fail QuotaError.Internal }
+            commit_reservation(second_id, workspace, "email.send:monthly_accepted", 2)?
+            commit_reservation(second_id, workspace, "email.send:monthly_accepted", 2)?
+            assert sum_usage_since_period_start(workspace, "email.send:monthly_accepted")? == 2
+        }
+    }
+}
+
+test "an exhausted dimension does not block another dimension of the same workspace" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let workspace = "ws-${kernel.new_identifier()?}"
+            create_bucket(kernel.new_identifier()?, workspace, "email.send:monthly_accepted", 1, 2592000)?
+            create_bucket(kernel.new_identifier()?, workspace, "ai.tokens:monthly", 100, 2592000)?
+
+            let email_ok = reserve_quota(request_for(workspace, "e1", 1))?
+            assert permits_operation(email_ok.decision)
+            let email_full = reserve_quota(request_for(workspace, "e2", 1))?
+            assert email_full.decision == QuotaDecision.QuotaExhausted
+
+            let ai = ReservationRequest {
+                workspace_id: workspace.clone(),
+                dimension_key: "ai.tokens:monthly",
+                amount: 10,
+                idempotency_key: "a1",
+                feature_entitled: true,
+                subscription_active: true,
+                warning_percent: 80,
+            }
+            assert permits_operation(reserve_quota(ai)?.decision)
+        }
+    }
+}

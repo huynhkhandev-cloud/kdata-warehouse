@@ -1,0 +1,32 @@
+namespace quotas;
+
+@derive(sql.Row)
+pub struct BucketRecord {
+    pub id: str,
+    pub allowance: i64,
+    pub consumed: i64,
+    pub reserved: i64,
+}
+
+/// Creates the bucket for one workspace, dimension and period. Re-creating the same period
+/// is a no-op so provisioning can be retried safely.
+pub fn create_bucket(id: str, workspace_id: str, dimension_key: str, allowance: i64, period_seconds: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO quotas.resource_buckets (id, workspace_id, dimension_key, allowance, period_start, period_end) VALUES ($id, $workspace_id, $dimension_key, $allowance, now(), now() + ($period_seconds * interval '1 second')) ON CONFLICT DO NOTHING".exec()?
+}
+
+/// The bucket whose period currently covers now, if any.
+pub fn find_current_bucket(workspace_id: str, dimension_key: str) -> Option<BucketRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, allowance, consumed, reserved FROM quotas.resource_buckets WHERE workspace_id = $workspace_id AND dimension_key = $dimension_key AND period_start <= now() AND period_end > now() ORDER BY period_start DESC LIMIT 1".query_opt<BucketRecord>()?
+}
+
+/// The guarded atomic update that makes over-commit impossible: it changes the row only
+/// when the amount still fits, in one statement. Returns whether the reservation fit.
+pub fn reserve_in_bucket(bucket_id: str, amount: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE quotas.resource_buckets SET reserved = reserved + $amount WHERE id = $bucket_id AND consumed + reserved + $amount <= allowance".exec()?
+    changed == 1
+}
+
+/// Moves a settled reservation into consumption (or only frees it when `consumed_amount` is 0).
+pub fn settle_in_bucket(bucket_id: str, reserved_amount: i64, consumed_amount: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE quotas.resource_buckets SET reserved = reserved - $reserved_amount, consumed = consumed + $consumed_amount WHERE id = $bucket_id".exec()?
+}
