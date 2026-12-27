@@ -49,6 +49,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if route == ROUTE_USAGE_OVERVIEW { return handle_usage_overview(req) }
         if route == ROUTE_DELETE_DATASET { return handle_delete_dataset(req) }
         if route == ROUTE_ADD_COLUMN { return handle_add_column(req) }
+        if route == ROUTE_DROP_COLUMN { return handle_drop_column(req) }
         if route == ROUTE_LIST_PLANS { return handle_list_plans(req) }
         if route == ROUTE_PROVIDER_TYPES { return handle_provider_types(req) }
         if route == ROUTE_ENTITLEMENTS { return handle_entitlements(req) }
