@@ -40,6 +40,10 @@ pub struct PipelineDetailBody { pub id: str, pub name: str, pub source_id: str, 
 
 pub const ROUTE_LIST_PIPELINES: u32 = 604u32
 pub const ROUTE_LIST_RUNS: u32 = 605u32
+
+@derive(http.Query)
+pub struct RunsQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
+
 pub const ROUTE_READ_RUN: u32 = 606u32
 pub const ROUTE_DELETE_PIPELINE: u32 = 607u32
 pub const ROUTE_READ_PIPELINE: u32 = 608u32
@@ -102,7 +106,14 @@ pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.D
         },
         ROUTE_LIST_RUNS => {
             let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
-            let rows = try { list_pipeline_runs(workspace_id, caller.user_id, pipeline_id)? } catch { e => return error_response(e) }
+            let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+            let q = try { http.parse_query<RunsQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+                http.QueryError.MalformedQuery { .. } => return bad,
+                http.QueryError.MissingField { .. } => return bad,
+                http.QueryError.DuplicateField { .. } => return bad,
+                http.QueryError.InvalidField { .. } => return bad,
+            }
+            let rows = try { list_pipeline_runs_page(workspace_id, caller.user_id, pipeline_id, q.limit, q.offset)? } catch { e => return error_response(e) }
             let items: Vec<RunLine> = []
             for r in rows { items.push(RunLine { id: r.id.clone(), state: r.state.clone(), created_at: r.created_at.clone(), failure_reason: r.failure_reason.clone(), rows_copied: r.rows_copied }) }
             http.Response.json(200u16, RunListBody { runs: items })

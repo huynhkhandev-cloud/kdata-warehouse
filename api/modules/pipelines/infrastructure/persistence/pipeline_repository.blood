@@ -47,6 +47,11 @@ pub fn list_runs(workspace_id: str, pipeline_id: str) -> Vec<RunSummary> needs {
     sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, failure_reason, rows_copied FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY pipelines.runs.created_at DESC LIMIT 50".query_as<RunSummary>()?
 }
 
+/// One page of a pipeline's runs, newest first.
+pub fn list_runs_page(workspace_id: str, pipeline_id: str, limit: i64, offset: i64) -> Vec<RunSummary> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, failure_reason, rows_copied FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY pipelines.runs.created_at DESC LIMIT $limit OFFSET $offset".query_as<RunSummary>()?
+}
+
 /// Records a short, fixed-vocabulary reason on a run; it never holds provider or row data.
 pub fn set_run_failure_reason(id: str, reason: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE pipelines.runs SET failure_reason = $reason WHERE id = $id".exec()?

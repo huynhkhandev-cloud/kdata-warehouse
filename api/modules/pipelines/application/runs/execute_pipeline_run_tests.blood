@@ -79,9 +79,13 @@ test "a pipeline's runs are listed newest first even when created within one sec
             let first = start_pipeline_run(ws.clone(), owner.clone(), p.clone(), "o1")?
             let second = start_pipeline_run(ws.clone(), owner.clone(), p.clone(), "o2")?
             let third = start_pipeline_run(ws.clone(), owner.clone(), p.clone(), "o3")?
-            let listed = list_pipeline_runs(ws.clone(), owner.clone(), p)?
+            let listed = list_pipeline_runs(ws.clone(), owner.clone(), p.clone())?
             assert listed.len() == 3
             assert listed[0].id == third && listed[1].id == second && listed[2].id == first
+            let page = list_pipeline_runs_page(ws.clone(), owner.clone(), p.clone(), 1, 1)?
+            assert page.len() == 1 && page[0].id == second
+            assert list_pipeline_runs_page(ws.clone(), owner.clone(), p.clone(), 5, 3)?.len() == 0
+            assert list_pipeline_runs_page(ws, owner, p, 0, -4)?.len() == 1
         }
     }
 }
