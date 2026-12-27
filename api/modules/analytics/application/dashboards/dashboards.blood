@@ -1,0 +1,56 @@
+namespace analytics;
+
+pub const MAX_DASHBOARD_METRICS: u64 = 24
+
+pub struct DashboardValue { pub metric_id: str, pub metric_name: str, pub value: str }
+pub struct DashboardView { pub id: str, pub name: str, pub values: Vec<DashboardValue> }
+
+fn create_in_transaction(workspace_id: str, actor_id: str, name: str, metric_ids: Vec<str>) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError, sql.Error } {
+    let id = kernel.new_identifier() catch { _ => fail AnalyticsError.Internal }
+    insert_dashboard(id.clone(), workspace_id.clone(), name, actor_id)?
+    for i in 0..metric_ids.len() {
+        // Each metric must belong to this workspace, so a dashboard can never show another tenant's data.
+        let found = find_metric(workspace_id, metric_ids[i])?
+        let .Some(_) = found else { fail AnalyticsError.NotFound }
+        insert_dashboard_item(id, metric_ids[i], i.to_i64())?
+    }
+    id
+}
+
+/// A dashboard is a named, ordered set of this workspace's metrics. Creating one needs edit rights.
+pub fn create_dashboard(workspace_id: str, actor_id: str, name: str, metric_ids: Vec<str>) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
+    let trimmed = name.trim()
+    if trimmed.len() == 0 || trimmed.len() > 120 || metric_ids.len() == 0 || metric_ids.len() > MAX_DASHBOARD_METRICS { fail AnalyticsError.InvalidMetric }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> str {
+            provide { sql.InTx(tx.id()) } { create_in_transaction(workspace_id.clone(), actor_id.clone(), trimmed.clone(), metric_ids.clone())? }
+        })?
+    } catch {
+        AnalyticsError.NotFound => fail AnalyticsError.NotFound,
+        AnalyticsError.Internal => fail AnalyticsError.Internal,
+        sql.Error.UniqueViolation => fail AnalyticsError.DuplicateMetric,
+        _ => fail AnalyticsError.Storage,
+    }
+}
+
+pub fn list_workspace_dashboards(workspace_id: str, actor_id: str) -> Vec<DashboardRecord> needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace)?
+    list_dashboards(workspace_id) catch { _ => fail AnalyticsError.Storage }
+}
+
+/// Reads a dashboard with every metric computed now. Any member may read it.
+pub fn read_dashboard(workspace_id: str, actor_id: str, dashboard_id: str) -> DashboardView needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.ViewWorkspace)?
+    let found = find_dashboard(workspace_id.clone(), dashboard_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    let .Some(dashboard) = found else { fail AnalyticsError.NotFound }
+    let ids = list_dashboard_metric_ids(dashboard.id.clone()) catch { _ => fail AnalyticsError.Storage }
+    let values: Vec<DashboardValue> = []
+    for item in ids {
+        let metric = find_metric(workspace_id, item.metric_id) catch { _ => fail AnalyticsError.Storage }
+        let .Some(m) = metric else { continue }
+        let value = compute_metric(workspace_id, actor_id, m.id)?
+        values.push(DashboardValue { metric_id: m.id.clone(), metric_name: m.name.clone(), value: value })
+    }
+    DashboardView { id: dashboard.id.clone(), name: dashboard.name.clone(), values: values }
+}

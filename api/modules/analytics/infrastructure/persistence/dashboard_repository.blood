@@ -1,0 +1,27 @@
+namespace analytics;
+
+@derive(sql.Row)
+pub struct DashboardRecord { pub id: str, pub name: str }
+
+pub fn insert_dashboard(id: str, workspace_id: str, name: str, created_by: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO analytics.dashboards (id, workspace_id, name, created_by) VALUES ($id, $workspace_id, $name, $created_by)".exec()?
+}
+
+pub fn insert_dashboard_item(dashboard_id: str, metric_id: str, position: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO analytics.dashboard_items (dashboard_id, metric_id, position) VALUES ($dashboard_id, $metric_id, $position::int)".exec()?
+}
+
+pub fn list_dashboards(workspace_id: str) -> Vec<DashboardRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name FROM analytics.dashboards WHERE workspace_id = $workspace_id ORDER BY name".query_as<DashboardRecord>()?
+}
+
+pub fn find_dashboard(workspace_id: str, id: str) -> Option<DashboardRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name FROM analytics.dashboards WHERE workspace_id = $workspace_id AND id = $id".query_opt<DashboardRecord>()?
+}
+
+@derive(sql.Row)
+pub struct DashboardMetricId { pub metric_id: str }
+
+pub fn list_dashboard_metric_ids(dashboard_id: str) -> Vec<DashboardMetricId> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT metric_id FROM analytics.dashboard_items WHERE dashboard_id = $dashboard_id ORDER BY position".query_as<DashboardMetricId>()?
+}

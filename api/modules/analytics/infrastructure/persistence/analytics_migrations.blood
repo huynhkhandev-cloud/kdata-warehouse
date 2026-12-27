@@ -26,3 +26,25 @@ ALTER TABLE analytics.metrics ADD COLUMN filter_index integer, ADD COLUMN filter
 pub fn analytics_filter_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026122732, name: "analytics_add_metric_filter", up: MIGRATION_FILTER.clone() }]
 }
+
+const MIGRATION_DASHBOARDS: str = r#"
+CREATE TABLE analytics.dashboards (
+    id            text PRIMARY KEY,
+    workspace_id  text NOT NULL,
+    name          text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    created_by    text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX dashboards_workspace_name_key ON analytics.dashboards (workspace_id, name);
+CREATE TABLE analytics.dashboard_items (
+    dashboard_id  text NOT NULL REFERENCES analytics.dashboards (id),
+    metric_id     text NOT NULL REFERENCES analytics.metrics (id),
+    position      integer NOT NULL,
+    PRIMARY KEY (dashboard_id, metric_id)
+);
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn analytics_dashboard_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122733, name: "analytics_create_dashboards", up: MIGRATION_DASHBOARDS.clone() }]
+}

@@ -44,3 +44,39 @@ test "metrics are computed over loaded rows and refuse invalid definitions" {
         }
     }
 }
+
+test "a dashboard shows computed metrics in order and refuses another workspace's metric" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Dash", "dash-${tag}")?
+            let other = workspaces.create_workspace("other-${tag}", "Other", "dasho-${tag}")?
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "amount", type_name: "decimal", sensitive: false }]
+            let ds = catalog.define_dataset(ws, owner, "d", "", cols.clone())?
+            let other_ds = catalog.define_dataset(other, "other-${tag}", "d", "", cols)?
+            let _ = warehouse.load_rows(ws, owner, ds, [warehouse.RowInput { cells: ["2.5"] }, warehouse.RowInput { cells: ["3"] }])?
+            let total = define_metric(ws, owner, "total", ds, "sum", "amount", "", "")?
+            let rows = define_metric(ws, owner, "rows", ds, "count", "", "", "")?
+            let foreign = define_metric(other, "other-${tag}", "theirs", other_ds, "count", "", "", "")?
+
+            let dash = create_dashboard(ws, owner, "Overview", [rows.clone(), total.clone()])?
+            let view = read_dashboard(ws, owner, dash.clone())?
+            assert view.values.len() == 2
+            assert view.values[0].metric_name == "rows"
+            assert view.values[0].value == "2"
+            assert view.values[1].value == "5.5"
+
+            let leak = try { let _ = create_dashboard(ws, owner, "Leaky", [foreign])?; AnalyticsError.Internal } catch { e => e }
+            assert leak == AnalyticsError.NotFound
+            let dup = try { let _ = create_dashboard(ws, owner, "Overview", [total])?; AnalyticsError.Internal } catch { e => e }
+            assert dup == AnalyticsError.DuplicateMetric
+            let empty = try { let _ = create_dashboard(ws, owner, "Empty", [])?; AnalyticsError.Internal } catch { e => e }
+            assert empty == AnalyticsError.InvalidMetric
+            let stranger = try { let _ = read_dashboard(ws, "nobody", dash)?; AnalyticsError.Internal } catch { e => e }
+            assert stranger == AnalyticsError.NotFound
+        }
+    }
+}
+
