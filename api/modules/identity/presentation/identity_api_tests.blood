@@ -121,6 +121,12 @@ test "repeated wrong passwords lock sign-in for that email, and a success resets
                 let other = "user-${kernel.new_identifier()?}@example.com"
                 let _ = http.call(.Post, "/v1/auth/register", "", register_body(other))
                 assert http.call(.Post, "/v1/auth/login", "", login_body(other, "correct horse battery")).status == 200u16
+                // Housekeeping removes only rows older than the window, so the lock above stays.
+                let _ = purge_login_failures()
+                assert http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery")).status == 429u16
+                let _ = sql"UPDATE identity.login_failures SET failed_at = now() - interval '1 day' WHERE email = $email".exec()?
+                assert purge_login_failures() >= 10u64
+                assert http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery")).status == 200u16
             }
         }
     }

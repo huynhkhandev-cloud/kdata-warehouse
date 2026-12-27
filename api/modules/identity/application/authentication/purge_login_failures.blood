@@ -1,0 +1,7 @@
+namespace identity;
+
+/// Worker housekeeping: removes failed-sign-in rows past the window. Returns how many went; a
+/// storage failure reads as zero and is retried on the next pass.
+pub fn purge_login_failures() -> u64 needs { sql.Db } {
+    purge_expired_login_failures(LOGIN_FAILURE_WINDOW_SECONDS) ?? 0u64
+}

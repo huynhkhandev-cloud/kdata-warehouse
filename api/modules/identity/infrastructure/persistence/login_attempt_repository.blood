@@ -26,3 +26,8 @@ pub fn record_login_failure(email: str) -> () needs { sql.Db } fails { sql.Error
 pub fn clear_login_failures(email: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM identity.login_failures WHERE email = $email".exec()?
 }
+
+/// Deletes failures older than the throttle window; they can no longer affect any decision.
+pub fn purge_expired_login_failures(window_seconds: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM identity.login_failures WHERE failed_at <= now() - ($window_seconds * interval '1 second')".exec()?.to_u64()
+}
