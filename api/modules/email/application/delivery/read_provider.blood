@@ -1,0 +1,16 @@
+namespace email;
+
+pub struct ProviderView { pub configured: bool, pub provider_kind: str, pub from_address: str, pub endpoint: str }
+
+/// Shows which provider the workspace sends through, never its credential. Needs the same
+/// permission as configuring it; a non-member gets `TemplateNotFound` (404).
+pub fn read_provider_view(workspace_id: str, actor_id: str) -> ProviderView needs { sql.Db } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.UpdateWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.Suppressed,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    let found = find_active_provider_config(workspace_id) catch { _ => fail EmailError.Storage }
+    let .Some(c) = found else { return ProviderView { configured: false, provider_kind: "", from_address: "", endpoint: "" } }
+    ProviderView { configured: true, provider_kind: c.provider_kind.clone(), from_address: c.from_address.clone(), endpoint: c.endpoint.clone() }
+}

@@ -62,6 +62,9 @@ test "a member's template is saved, read back and used; others cannot read or wr
             save_workspace_template(ws.clone(), owner.clone(), "greet", "Hi {{user.name}}", "<p>Hi {{user.name}}</p>", "Hi {{user.name}}", allowed.clone())?
             let read = read_effective_template(ws.clone(), owner.clone(), "greet")?
             assert read.subject_tpl == "Hi {{user.name}}"
+            assert !read_provider_view(ws.clone(), owner.clone())?.configured
+            let hidden = try { let _ = read_provider_view(ws.clone(), "nobody")?; EmailError.Internal } catch { e => e }
+            assert hidden == EmailError.TemplateNotFound
             let outsider = try { let _ = read_effective_template(ws.clone(), "nobody", "greet")?; EmailError.Internal } catch { e => e }
             assert outsider == EmailError.TemplateNotFound
             let missing = try { let _ = read_effective_template(ws.clone(), owner.clone(), "nope")?; EmailError.Internal } catch { e => e }
