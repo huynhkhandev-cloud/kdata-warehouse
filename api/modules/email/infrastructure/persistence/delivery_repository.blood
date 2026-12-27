@@ -32,3 +32,11 @@ pub fn settle_delivery(id: str, new_state: str) -> bool needs { sql.Db } fails {
     let changed = sql"UPDATE email.deliveries SET state = $new_state, sent_at = now() WHERE id = $id AND state = 'queued'".exec()?
     changed == 1
 }
+
+@derive(sql.Row)
+pub struct DeliverySummary { pub id: str, pub recipient: str, pub subject: str, pub state: str, pub created_at: str }
+
+/// Newest first, at most 50. Bodies are never listed.
+pub fn list_deliveries(workspace_id: str) -> Vec<DeliverySummary> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, recipient, subject, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at FROM email.deliveries WHERE workspace_id = $workspace_id ORDER BY created_at DESC LIMIT 50".query_as<DeliverySummary>()?
+}

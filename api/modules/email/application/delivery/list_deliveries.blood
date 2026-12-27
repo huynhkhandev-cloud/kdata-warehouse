@@ -1,0 +1,11 @@
+namespace email;
+
+/// Recent deliveries of a workspace for any member; a non-member gets `TemplateNotFound` (404).
+pub fn list_workspace_deliveries(workspace_id: str, actor_id: str) -> Vec<DeliverySummary> needs { sql.Db } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.TemplateNotFound,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    list_deliveries(workspace_id) catch { _ => fail EmailError.Storage }
+}

@@ -38,6 +38,13 @@ test "sending reserves quota, is idempotent, escapes variables, and settles on p
             let again = send_email(request_for(ws, "m4", "d@example.com"))?
             assert again != first
 
+            let listed = list_deliveries(ws.clone())?
+            assert listed.len() == 3
+            let sent_count: i64 = 0
+            for d in listed { if d.state == "sent" { sent_count = sent_count + 1 } }
+            assert sent_count == 1
+            assert list_deliveries("ws-other")?.len() == 0
+
             let bad = try { let _ = send_email(request_for(ws, "m5", "not-an-email"))?; EmailError.Internal } catch { e => e }
             assert bad == EmailError.InvalidRecipient
         }
