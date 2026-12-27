@@ -45,3 +45,17 @@ pub fn list_workspace_datasets(workspace_id: str, actor_id: str) -> Vec<DatasetR
     }
     list_datasets(workspace_id) catch { _ => fail CatalogError.Storage }
 }
+
+pub struct DatasetDetail { pub id: str, pub name: str, pub description: str, pub columns: Vec<ColumnRecord> }
+
+/// One dataset with its columns in order. A dataset of another workspace reads as not found.
+pub fn read_workspace_dataset(workspace_id: str, actor_id: str, dataset_id: str) -> DatasetDetail needs { sql.Db } fails { CatalogError } {
+    let datasets = list_workspace_datasets(workspace_id.clone(), actor_id)?
+    for d in datasets {
+        if d.id == dataset_id {
+            let columns = list_columns(workspace_id, dataset_id) catch { _ => fail CatalogError.Storage }
+            return DatasetDetail { id: d.id.clone(), name: d.name.clone(), description: d.description.clone(), columns: columns }
+        }
+    }
+    fail CatalogError.NotFound
+}

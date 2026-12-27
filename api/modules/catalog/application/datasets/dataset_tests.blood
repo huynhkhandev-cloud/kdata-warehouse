@@ -35,3 +35,26 @@ test "datasets are defined atomically, listed by members, and refuse bad input" 
         }
     }
 }
+
+test "a dataset is read with its columns in order and never across workspaces" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Cat", "cat-${tag}")?
+            let other = workspaces.create_workspace("other-${tag}", "Cat2", "cato-${tag}")?
+            let cols: Vec<ColumnSpec> = [ColumnSpec { name: "item", type_name: "text", sensitive: false }, ColumnSpec { name: "amount", type_name: "decimal", sensitive: true }]
+            let id = define_dataset(ws.clone(), owner.clone(), "sales", "d", cols)?
+            let d = read_workspace_dataset(ws.clone(), owner.clone(), id.clone())?
+            assert d.name == "sales"
+            assert d.columns.len() == 2
+            assert d.columns[0].name == "item" && d.columns[1].sensitive
+            let foreign = try { let _ = read_workspace_dataset(other.clone(), "other-${tag}", id.clone())?; CatalogError.Internal } catch { e => e }
+            assert foreign == CatalogError.NotFound
+            let stranger = try { let _ = read_workspace_dataset(ws.clone(), "nobody", id)?; CatalogError.Internal } catch { e => e }
+            assert stranger == CatalogError.NotFound
+        }
+    }
+}
+

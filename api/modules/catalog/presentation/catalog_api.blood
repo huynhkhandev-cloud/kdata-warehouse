@@ -18,10 +18,12 @@ pub struct DatasetCreatedBody { pub id: str }
 /// Route ids 700-799 belong to the catalog.
 pub const ROUTE_DEFINE_DATASET: u32 = 700u32
 pub const ROUTE_LIST_DATASETS: u32 = 701u32
+pub const ROUTE_READ_DATASET: u32 = 702u32
 
 pub fn register_catalog_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/datasets", ROUTE_DEFINE_DATASET)?
     b.add(.Get, "/v1/workspaces/{id}/datasets", ROUTE_LIST_DATASETS)?
+    b.add(.Get, "/v1/workspaces/{id}/datasets/{dataset}", ROUTE_READ_DATASET)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 700u32 && route_id < 800u32 }
@@ -29,6 +31,12 @@ pub fn owns_route(route_id: u32) -> bool { route_id >= 700u32 && route_id < 800u
 fn error_response(e: CatalogError) -> http.Response {
     http.Response.error_json(catalog_http_status(e), "catalog_error", "catalog request failed")
 }
+
+@derive(std.Json)
+pub struct ColumnLine { pub name: str, pub type_name: str, pub sensitive: bool }
+
+@derive(std.Json)
+pub struct DatasetDetailBody { pub id: str, pub name: str, pub description: str, pub columns: Vec<ColumnLine> }
 
 pub fn handle_catalog_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
@@ -46,6 +54,13 @@ pub fn handle_catalog_request(req: http.Request) -> http.Response needs { sql.Db
             let items: Vec<DatasetBody> = []
             for r in rows { items.push(DatasetBody { id: r.id.clone(), name: r.name.clone(), description: r.description.clone() }) }
             http.Response.json(200u16, DatasetListBody { datasets: items })
+        },
+        ROUTE_READ_DATASET => {
+            let .Some(dataset_id) = req.param(1) else { return error_response(CatalogError.NotFound) }
+            let d = try { read_workspace_dataset(workspace_id, caller.user_id, dataset_id)? } catch { e => return error_response(e) }
+            let cols: Vec<ColumnLine> = []
+            for c in d.columns { cols.push(ColumnLine { name: c.name.clone(), type_name: c.type.clone(), sensitive: c.sensitive }) }
+            http.Response.json(200u16, DatasetDetailBody { id: d.id.clone(), name: d.name.clone(), description: d.description.clone(), columns: cols })
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
