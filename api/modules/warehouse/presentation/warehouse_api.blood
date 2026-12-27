@@ -13,7 +13,7 @@ pub struct LoadedBody { pub loaded: u64 }
 pub struct RowsQuery { pub limit: i64 = 100, pub offset: i64 = 0 }
 
 @derive(std.Json)
-pub struct RowsBody { pub rows: Vec<RowBody> }
+pub struct RowsBody { pub rows: Vec<RowBody>, pub total: i64 }
 
 /// Route ids 1000-1099 belong to the warehouse.
 pub const ROUTE_LOAD_ROWS: u32 = 1000u32
@@ -58,7 +58,9 @@ pub fn handle_warehouse_request(req: http.Request) -> http.Response needs { sql.
                 let parsed = std.json.decode<CellList>(s.cells_json.clone()) catch { _ => return error_response(WarehouseError.Internal) }
                 out.push(RowBody { cells: parsed.cells.clone() })
             }
-            http.Response.json(200u16, RowsBody { rows: out })
+            // The page above already passed the membership check for this workspace.
+            let total = count_rows(workspace_id.clone(), dataset_id.clone()) catch { _ => return error_response(WarehouseError.Storage) }
+            http.Response.json(200u16, RowsBody { rows: out, total: total })
         },
         ROUTE_LOAD_CSV => {
             // The first CSV record is a header and is not loaded; every other record is validated
