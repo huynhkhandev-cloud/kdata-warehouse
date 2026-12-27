@@ -19,7 +19,7 @@ fn list_handler(req: http.Request) -> http.Response needs { sql.Db } {
     http.Response.json(200u16, WorkspaceListBody { workspaces: items })
 }
 
-fn add_member_handler(req: http.Request) -> http.Response needs { sql.Db } {
+fn add_member_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let body = try { req.json<AddMemberBody>()? } catch { http.Answered { answer } => return answer }
     let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }

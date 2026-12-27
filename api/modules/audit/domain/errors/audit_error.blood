@@ -1,0 +1,4 @@
+namespace audit;
+
+@derive(Copy, Eq, Show)
+pub enum AuditError { Storage, Internal }

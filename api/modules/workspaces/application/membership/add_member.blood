@@ -2,7 +2,7 @@ namespace workspaces;
 
 /// Adds an existing user to a workspace. Only callers holding `ManageMembers` may do this,
 /// and nobody can create a second owner through this path.
-pub fn add_member(workspace_id: str, actor_id: str, user_id: str, role_text: str) -> () needs { sql.Db } fails { WorkspaceError } {
+pub fn add_member(workspace_id: str, actor_id: str, user_id: str, role_text: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
     let _ = authorize_workspace_action(workspace_id, actor_id, WorkspacePermission.ManageMembers)?
     let role = parse_role(role_text) catch { _ => fail WorkspaceError.InvalidRole }
     if role == WorkspaceRole.Owner { fail WorkspaceError.InvalidRole }
@@ -10,4 +10,5 @@ pub fn add_member(workspace_id: str, actor_id: str, user_id: str, role_text: str
         sql.Error.UniqueViolation => fail WorkspaceError.AlreadyMember,
         _ => fail WorkspaceError.Storage,
     }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "member.add", target: user_id.clone(), detail: role_name(role) }) catch { _ => fail WorkspaceError.Storage }
 }

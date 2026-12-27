@@ -1,0 +1,26 @@
+namespace audit;
+
+const MIGRATION_EVENTS: str = r#"
+CREATE SCHEMA IF NOT EXISTS audit;
+CREATE TABLE audit.events (
+    id            text PRIMARY KEY,
+    actor_id      text NOT NULL,
+    workspace_id  text NOT NULL,
+    action        text NOT NULL,
+    target        text NOT NULL,
+    detail        text NOT NULL,
+    occurred_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX events_workspace_time_idx ON audit.events (workspace_id, occurred_at DESC);
+CREATE INDEX events_actor_time_idx ON audit.events (actor_id, occurred_at DESC);
+-- Append-only: rows can never be changed or removed by the application role.
+CREATE FUNCTION audit.reject_change() RETURNS trigger AS $fn$
+BEGIN RAISE EXCEPTION 'audit.events is append-only'; END;
+$fn$ LANGUAGE plpgsql;
+CREATE TRIGGER events_append_only BEFORE UPDATE OR DELETE ON audit.events
+    FOR EACH ROW EXECUTE FUNCTION audit.reject_change();
+"#
+
+pub fn audit_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122712, name: "audit_create_events", up: MIGRATION_EVENTS.clone() }]
+}

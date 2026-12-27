@@ -1,0 +1,8 @@
+namespace audit;
+
+/// Appends an audit event in the caller's transaction when there is one, so the fact and the
+/// change it describes commit or roll back together.
+pub fn record_audit_event(entry: AuditEntry) -> () needs { sql.Db, std.sys.Random } fails { AuditError } {
+    let id = kernel.new_identifier() catch { _ => fail AuditError.Internal }
+    insert_event(id, entry) catch { _ => fail AuditError.Storage }
+}

@@ -1,0 +1,13 @@
+namespace audit;
+
+@derive(sql.Row)
+pub struct AuditRecord { pub id: str, pub actor_id: str, pub action: str, pub target: str, pub detail: str }
+
+pub fn insert_event(id: str, e: AuditEntry) -> () needs { sql.Db } fails { sql.Error } {
+    let detail = bounded_detail(e.detail.clone())
+    let _ = sql"INSERT INTO audit.events (id, actor_id, workspace_id, action, target, detail) VALUES ($id, ${e.actor_id}, ${e.workspace_id}, ${e.action}, ${e.target}, $detail)".exec()?
+}
+
+pub fn list_workspace_events(workspace_id: str, limit: i64) -> Vec<AuditRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, actor_id, action, target, detail FROM audit.events WHERE workspace_id = $workspace_id ORDER BY occurred_at DESC, id LIMIT $limit".query_as<AuditRecord>()?
+}

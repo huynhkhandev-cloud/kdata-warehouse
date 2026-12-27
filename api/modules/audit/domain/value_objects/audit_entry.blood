@@ -1,0 +1,19 @@
+namespace audit;
+
+pub const MAX_DETAIL_LENGTH: u64 = 2000
+
+/// One fact to record. `detail` is a short human-readable summary and must never contain
+/// secrets, tokens or message bodies; it is truncated, not rejected, when too long.
+pub struct AuditEntry {
+    pub actor_id: str,
+    pub workspace_id: str,
+    pub action: str,
+    pub target: str,
+    pub detail: str,
+}
+
+pub fn bounded_detail(detail: str) -> str {
+    if detail.len() <= MAX_DETAIL_LENGTH { return detail.clone() }
+    let bytes = std.bytes.of_str(detail)
+    std.text.from_utf8_lossy(bytes.view_of()[0..MAX_DETAIL_LENGTH])
+}

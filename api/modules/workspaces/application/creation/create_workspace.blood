@@ -10,6 +10,7 @@ fn create_in_transaction(owner_id: str, name: str, slug: str) -> str needs { sql
     insert_workspace(id, owner_id, name, slug)?
     insert_member(id, owner_id, role_name(WorkspaceRole.Owner))?
     commercial.provision_free_subscription(id) catch { _ => fail WorkspaceError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: owner_id.clone(), workspace_id: id.clone(), action: "workspace.create", target: id.clone(), detail: slug.clone() }) catch { _ => fail WorkspaceError.Storage }
     id
 }
 

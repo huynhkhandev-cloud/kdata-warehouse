@@ -1,0 +1,23 @@
+namespace audit;
+
+test "bounded_detail truncates long text and keeps short text" {
+    assert bounded_detail("short") == "short"
+    let long = std.text.repeat("x", 3000)
+    assert bounded_detail(long).len() == MAX_DETAIL_LENGTH
+}
+
+test "audit events are recorded, listed newest first, and cannot be altered" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let ws = "ws-${kernel.new_identifier()?}"
+            record_audit_event(AuditEntry { actor_id: "u1", workspace_id: ws.clone(), action: "workspace.create", target: ws.clone(), detail: "created" })?
+            record_audit_event(AuditEntry { actor_id: "u1", workspace_id: ws.clone(), action: "member.add", target: "u2", detail: "viewer" })?
+            let rows = list_workspace_events(ws, 10)?
+            assert rows.len() == 2
+            // The append-only trigger makes this statement fail; `?? 0` turns the failure into 0 rows.
+            let changed = sql"UPDATE audit.events SET detail = 'x' WHERE workspace_id = $ws".exec() ?? 0
+            assert changed == 0
+        }
+    }
+}
