@@ -1,0 +1,44 @@
+namespace ai;
+
+pub const ANTHROPIC_ENDPOINT: str = "https://api.anthropic.com/v1/messages"
+pub const ANTHROPIC_VERSION: str = "2023-06-01"
+
+@derive(std.Json)
+pub struct ChatMessage { pub role: str, pub content: str }
+
+@derive(std.Json)
+pub struct MessagesRequest { pub model: str, pub max_tokens: u64, pub system: str, pub messages: Vec<ChatMessage> }
+
+@derive(std.Json)
+pub struct ContentBlock { pub text: str }
+
+@derive(std.Json)
+pub struct Usage { pub input_tokens: i64, pub output_tokens: i64 }
+
+@derive(std.Json)
+pub struct MessagesResponse { pub content: Vec<ContentBlock>, pub usage: Usage }
+
+pub struct Completion { pub text: str, pub tokens_used: i64 }
+
+/// One request to the platform's Claude account. The key comes from the environment, is sent
+/// only in the header, and is never logged or returned.
+pub fn complete(api_key: str, model: str, system: str, user_text: str, max_tokens: u64) -> Completion needs { http.Client } fails { AiError } {
+    let body = MessagesRequest { model: model.clone(), max_tokens: max_tokens, system: system.clone(), messages: [ChatMessage { role: "user", content: user_text.clone() }] }
+    let request = try {
+        http.ClientRequest.post(ANTHROPIC_ENDPOINT).with_header("x-api-key", api_key)?.with_header("anthropic-version", ANTHROPIC_VERSION)?.with_json(body)
+    } catch {
+        http.InvalidHeader.EmptyName => fail AiError.NotConfigured,
+        http.InvalidHeader.BadNameByte { .. } => fail AiError.NotConfigured,
+        http.InvalidHeader.BadValueByte { .. } => fail AiError.NotConfigured,
+        http.InvalidHeader.EmptyBearerToken => fail AiError.NotConfigured,
+    }
+    let response = try { http.Client.execute(request)? } catch {
+        http.ClientError.Request { .. } => fail AiError.ProviderUnavailable,
+        http.ClientError.Response { .. } => fail AiError.ProviderUnavailable,
+    }
+    if response.status == 429u16 || response.status >= 500u16 { fail AiError.ProviderUnavailable }
+    if response.status < 200u16 || response.status >= 300u16 { fail AiError.ProviderRejected }
+    let parsed = try { response.json<MessagesResponse>()? } catch { _ => fail AiError.UnusableOutput }
+    if parsed.content.len() == 0 { fail AiError.UnusableOutput }
+    Completion { text: parsed.content[0].text.clone(), tokens_used: parsed.usage.input_tokens + parsed.usage.output_tokens }
+}

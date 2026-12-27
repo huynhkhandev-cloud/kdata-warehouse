@@ -1,0 +1,17 @@
+namespace ai;
+
+fn draft(subject: str, html: str) -> TemplateDraft { TemplateDraft { subject: subject.clone(), html_body: html.clone(), text_body: "Hi {{user.name}}" } }
+
+test "placeholders are extracted and trimmed" {
+    let names = placeholder_names("Hi {{ user.name }}, welcome to {{workspace.name}}")
+    assert names.len() == 2
+    assert names[0] == "user.name"
+}
+
+test "drafts with unknown placeholders or active content are rejected" {
+    let allowed: Vec<str> = ["workspace.name", "user.name"]
+    assert draft_is_acceptable(draft("Welcome {{user.name}}", "<p>Hi {{user.name}}</p>"), allowed.clone())
+    assert !draft_is_acceptable(draft("Hi", "<p>{{secret.token}}</p>"), allowed.clone())
+    assert !draft_is_acceptable(draft("Hi", "<script>x</script>"), allowed.clone())
+    assert !draft_is_acceptable(draft("", "<p>x</p>"), allowed.clone())
+}

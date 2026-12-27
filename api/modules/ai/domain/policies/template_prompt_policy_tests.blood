@@ -1,0 +1,13 @@
+namespace ai;
+
+test "the prompt names the allowed variables and carries no data" {
+    let prompt = system_prompt(["workspace.name", "user.name"])
+    assert prompt.contains("workspace.name, user.name")
+    assert prompt.contains("only a JSON object")
+}
+
+test "briefs must be present and bounded" {
+    assert brief_is_acceptable("Welcome new members warmly")
+    assert !brief_is_acceptable("   ")
+    assert !brief_is_acceptable(std.text.repeat("x", 1001))
+}

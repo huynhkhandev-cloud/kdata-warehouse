@@ -1,0 +1,18 @@
+namespace ai;
+
+pub const MAX_BRIEF_LENGTH: u64 = 1000
+/// Tokens reserved per generation before the real usage is known; the difference is not charged.
+pub const GENERATION_TOKEN_RESERVATION: i64 = 4000
+pub const MAX_OUTPUT_TOKENS: u64 = 1500
+
+/// The prompt holds the author's brief and the allowed variable *names* only. No workspace rows,
+/// recipients or secrets are ever included, so the model cannot leak what it never receives.
+pub fn system_prompt(allowed_variables: Vec<str>) -> str {
+    let names = std.text.join(allowed_variables, ", ")
+    "You write transactional email templates. Reply with only a JSON object with the string fields subject, html_body and text_body. Use placeholders written as double curly braces around a variable name, and only these variable names: ${names}. Do not invent other placeholders, do not include scripts, forms or external resources, and keep the html simple."
+}
+
+pub fn brief_is_acceptable(brief: str) -> bool {
+    let trimmed = brief.trim()
+    trimmed.len() > 0 && trimmed.len() <= MAX_BRIEF_LENGTH
+}

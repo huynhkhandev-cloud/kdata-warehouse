@@ -1,0 +1,36 @@
+namespace ai;
+
+@derive(std.Json)
+pub struct TemplateDraft { pub subject: str, pub html_body: str, pub text_body: str }
+
+/// Names used as `{{name}}` placeholders in the text, in order of appearance.
+pub fn placeholder_names(text: str) -> Vec<str> {
+    let pieces = std.text.split(text, "{{")
+    let names: Vec<str> = []
+    let first = true
+    for piece in pieces {
+        if first { first = false; continue }
+        let halves = std.text.split(piece, "}}")
+        if halves.len() > 1 { names.push(halves[0].trim()) }
+    }
+    names
+}
+
+/// A draft is usable only if it is non-empty, bounded, free of active content, and names no
+/// placeholder outside the allow-list. Model output is untrusted, so this is the gate.
+pub fn draft_is_acceptable(draft: TemplateDraft, allowed: Vec<str>) -> bool {
+    if draft.subject.trim().len() == 0 || draft.subject.len() > 200 { return false }
+    if draft.html_body.trim().len() == 0 || draft.html_body.len() > 20000 { return false }
+    if draft.text_body.len() > 20000 { return false }
+    let lowered = draft.html_body.lower()
+    if lowered.contains("<script") || lowered.contains("<iframe") || lowered.contains("<form") || lowered.contains("javascript:") || lowered.contains("onerror=") || lowered.contains("onclick=") { return false }
+    let all = placeholder_names(draft.subject.clone())
+    for n in placeholder_names(draft.html_body.clone()) { all.push(n.clone()) }
+    for n in placeholder_names(draft.text_body.clone()) { all.push(n.clone()) }
+    for name in all {
+        let known = false
+        for i in 0..allowed.len() { if allowed[i] == name { known = true } }
+        if !known { return false }
+    }
+    true
+}

@@ -74,7 +74,7 @@ export KDATA_MASTER_KEY="$(openssl rand -hex 32)"   # seals stored credentials; 
 export KDATA_PAYMENT_WEBHOOK_SECRET="$(openssl rand -hex 32)"   # HMAC key for payment webhooks; unset means every webhook is rejected
 cd api/cmd/kdata && blood run -- migrate   # applies pending migrations of every module
 cd api/cmd/kdata && blood run -- serve     # HTTP API on KDATA_HTTP_PORT (default 8080)
-cd api/cmd/kdata && blood run -- work-once # run due pipeline jobs once and exit
+cd api/cmd/kdata && blood run -- work-once # run due pipeline, email and AI-draft jobs once and exit (AI needs KDATA_AI_API_KEY, optional KDATA_AI_MODEL)
 ```
 
 Integration tests read `KDATA_TEST_DATABASE_URL` (same format; run `migrate` against that database first). Without it they return early, so CI must set it:

@@ -20,6 +20,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         warehouse.register_warehouse_routes(mut b)?
         register_payment_webhook_route(mut b)?
         analytics.register_analytics_routes(mut b)?
+        ai.register_ai_routes(mut b)?
         workspaces.register_workspace_audit_routes(mut b)?
     }
 
@@ -35,6 +36,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if email.owns_route(route) { return email.handle_email_request(req, master_key_or_empty()) }
         if workspaces.owns_audit_route(route) { return workspaces.handle_workspace_audit_request(req) }
         if route == ROUTE_PAYMENT_WEBHOOK { return handle_payment_webhook(req) }
+        if ai.owns_route(route) { return ai.handle_ai_request(req) }
         if analytics.owns_route(route) { return analytics.handle_analytics_request(req) }
         if warehouse.owns_route(route) { return warehouse.handle_warehouse_request(req) }
         http.Response.error_json(404u16, "not_found", "route not found")

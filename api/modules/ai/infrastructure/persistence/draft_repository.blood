@@ -1,0 +1,25 @@
+namespace ai;
+
+@derive(sql.Row)
+pub struct DraftRecord {
+    pub id: str, pub workspace_id: str, pub actor_id: str, pub brief: str, pub state: str,
+    pub subject: str, pub html_body: str, pub text_body: str, pub tokens_used: i64, pub error_code: str,
+}
+
+/// Returns the id of the draft for this key: the existing one on a retry, else the new one.
+pub fn insert_draft_request(id: str, workspace_id: str, actor_id: str, key: str, brief: str) -> str needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO ai.template_drafts (id, workspace_id, actor_id, idempotency_key, brief) VALUES ($id, $workspace_id, $actor_id, $key, $brief) ON CONFLICT (workspace_id, idempotency_key) DO NOTHING".exec()?
+    sql"SELECT id FROM ai.template_drafts WHERE workspace_id = $workspace_id AND idempotency_key = $key".scalar<str>()?
+}
+
+pub fn find_draft(id: str) -> Option<DraftRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, workspace_id, actor_id, brief, state, subject, html_body, text_body, tokens_used, error_code FROM ai.template_drafts WHERE id = $id".query_opt<DraftRecord>()?
+}
+
+pub fn finish_draft(id: str, subject: str, html_body: str, text_body: str, tokens_used: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE ai.template_drafts SET state = 'done', subject = $subject, html_body = $html_body, text_body = $text_body, tokens_used = $tokens_used WHERE id = $id AND state = 'queued'".exec()?
+}
+
+pub fn fail_draft(id: str, error_code: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE ai.template_drafts SET state = 'failed', error_code = $error_code WHERE id = $id AND state = 'queued'".exec()?
+}

@@ -1,0 +1,19 @@
+namespace ai;
+
+@derive(Copy, Eq, Show)
+pub enum AiError { InvalidBrief, QuotaDenied, ProviderUnavailable, ProviderRejected, UnusableOutput, NotConfigured, Forbidden, NotFound, Storage, Internal }
+
+pub fn ai_http_status(e: AiError) -> u16 {
+    match e {
+        AiError.InvalidBrief => 422u16,
+        AiError.QuotaDenied => 429u16,
+        AiError.ProviderUnavailable => 503u16,
+        AiError.ProviderRejected => 502u16,
+        AiError.UnusableOutput => 502u16,
+        AiError.NotConfigured => 503u16,
+        AiError.Forbidden => 403u16,
+        AiError.NotFound => 404u16,
+        AiError.Storage => 503u16,
+        AiError.Internal => 500u16,
+    }
+}

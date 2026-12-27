@@ -1,0 +1,37 @@
+namespace ai;
+
+pub struct DraftOutcome { pub draft: TemplateDraft, pub tokens_used: i64 }
+
+/// Asks the model for an email template draft from a short brief. Tokens are reserved before the
+/// call, committed at the real usage on success, and released on any failure. The draft is not
+/// saved: a person reviews it first. The prompt carries the brief and variable names only.
+pub fn generate_draft(api_key: str, model: str, workspace_id: str, actor_id: str, brief: str, idempotency_key: str, allowed: Vec<str>) -> DraftOutcome needs { sql.Db, std.sys.Random, http.Client } fails { AiError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail AiError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail AiError.NotFound,
+        _ => fail AiError.Storage,
+    }
+    if !brief_is_acceptable(brief.clone()) { fail AiError.InvalidBrief }
+    let reserved = quotas.reserve_quota(quotas.ReservationRequest {
+        workspace_id: workspace_id.clone(), dimension_key: "ai.tokens:monthly", amount: GENERATION_TOKEN_RESERVATION,
+        idempotency_key: "ai-draft:${idempotency_key}", feature_entitled: true, subscription_active: true, warning_percent: 80,
+    }) catch { _ => fail AiError.Storage }
+    let .Some(reservation_id) = reserved.reservation_id else { fail AiError.QuotaDenied }
+    let completion = try { complete(api_key, model, system_prompt(allowed.clone()), brief.trim(), MAX_OUTPUT_TOKENS)? } catch {
+        e => {
+            let _ = quotas.release_reservation(reservation_id.clone(), workspace_id.clone(), "ai.tokens:monthly") ?? ()
+            fail e
+        }
+    }
+    let draft = try { std.json.decode<TemplateDraft>(completion.text.clone())? } catch {
+        _ => {
+            let _ = quotas.release_reservation(reservation_id.clone(), workspace_id.clone(), "ai.tokens:monthly") ?? ()
+            fail AiError.UnusableOutput
+        }
+    }
+    let used = if completion.tokens_used > GENERATION_TOKEN_RESERVATION { GENERATION_TOKEN_RESERVATION } else { completion.tokens_used }
+    quotas.commit_reservation(reservation_id, workspace_id.clone(), "ai.tokens:monthly", used) catch { _ => fail AiError.Storage }
+    if !draft_is_acceptable(draft.clone(), allowed) { fail AiError.UnusableOutput }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "ai.email_template.draft", target: "draft", detail: "tokens=${used}" }) catch { _ => fail AiError.Storage }
+    DraftOutcome { draft: draft, tokens_used: used }
+}

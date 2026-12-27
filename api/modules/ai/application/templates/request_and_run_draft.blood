@@ -1,0 +1,64 @@
+namespace ai;
+
+pub const DRAFT_JOB_KIND: str = "ai.email_template_draft"
+
+pub fn template_variable_names() -> Vec<str> { ["workspace.name", "user.name"] }
+
+/// Accepts a draft request quickly (HTTP handlers must not call the model): validates, stores it
+/// and queues a job. The same Idempotency-Key returns the same draft id and never queues twice.
+pub fn request_draft(workspace_id: str, actor_id: str, brief: str, idempotency_key: str) -> str needs { sql.Db, std.sys.Random } fails { AiError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail AiError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail AiError.NotFound,
+        _ => fail AiError.Storage,
+    }
+    if !brief_is_acceptable(brief.clone()) || idempotency_key.trim().len() == 0 { fail AiError.InvalidBrief }
+    let id = kernel.new_identifier() catch { _ => fail AiError.Internal }
+    let stored = insert_draft_request(id, workspace_id, actor_id, idempotency_key, brief.trim()) catch { _ => fail AiError.Storage }
+    let _ = outbox.enqueue_job(DRAFT_JOB_KIND, stored.clone(), stored.clone()) catch { _ => fail AiError.Storage }
+    stored
+}
+
+/// Reads a draft; only members of its workspace can see it, anyone else gets NotFound.
+pub fn read_draft(workspace_id: str, actor_id: str, draft_id: str) -> DraftRecord needs { sql.Db } fails { AiError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail AiError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail AiError.NotFound,
+        _ => fail AiError.Storage,
+    }
+    let found = find_draft(draft_id) catch { _ => fail AiError.Storage }
+    let .Some(draft) = found else { fail AiError.NotFound }
+    if draft.workspace_id != workspace_id { fail AiError.NotFound }
+    draft
+}
+
+fn failure_outcome(e: AiError) -> outbox.JobOutcome {
+    match e {
+        AiError.ProviderUnavailable => outbox.JobOutcome.RetryLater,
+        AiError.Storage => outbox.JobOutcome.RetryLater,
+        AiError.NotConfigured => outbox.JobOutcome.RetryLater,
+        _ => outbox.JobOutcome.PermanentFailure,
+    }
+}
+
+/// Worker entry: generates the draft for a queued request. Transient failures retry; permanent
+/// ones are recorded on the draft so the requester can see why. Already-finished drafts are left.
+pub fn run_draft_request(api_key: str, model: str, draft_id: str) -> outbox.JobOutcome needs { sql.Db, std.sys.Random, http.Client } {
+    let found = find_draft(draft_id.clone()) ?? .None
+    let .Some(record) = found else { return outbox.JobOutcome.PermanentFailure }
+    if record.state != "queued" { return outbox.JobOutcome.Succeeded }
+    let result = try {
+        let out = generate_draft(api_key, model, record.workspace_id.clone(), record.actor_id.clone(), record.brief.clone(), record.id.clone(), template_variable_names())?
+        finish_draft(record.id.clone(), out.draft.subject.clone(), out.draft.html_body.clone(), out.draft.text_body.clone(), out.tokens_used) catch { _ => fail AiError.Storage }
+        outbox.JobOutcome.Succeeded
+    } catch {
+        e => {
+            let outcome = failure_outcome(e)
+            if outcome == outbox.JobOutcome.PermanentFailure {
+                let _ = fail_draft(record.id.clone(), "${e}") ?? ()
+            }
+            outcome
+        }
+    }
+    result
+}

@@ -1,0 +1,46 @@
+namespace ai;
+
+@derive(std.Json)
+pub struct DraftRequestBody { pub brief: str }
+
+@derive(std.Json)
+pub struct DraftAcceptedBody { pub id: str }
+
+@derive(std.Json)
+pub struct DraftStatusBody { pub id: str, pub state: str, pub subject: str, pub html_body: str, pub text_body: str, pub tokens_used: i64, pub error_code: str }
+
+/// Route ids 1400-1499 belong to ai.
+pub const ROUTE_REQUEST_DRAFT: u32 = 1400u32
+pub const ROUTE_READ_DRAFT: u32 = 1401u32
+
+pub fn register_ai_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/ai/email-template-drafts", ROUTE_REQUEST_DRAFT)?
+    b.add(.Get, "/v1/workspaces/{id}/ai/email-template-drafts/{draft}", ROUTE_READ_DRAFT)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 1400u32 && route_id < 1500u32 }
+
+fn error_response(e: AiError) -> http.Response {
+    http.Response.error_json(ai_http_status(e), "ai_error", "ai request failed")
+}
+
+/// Never calls the model: a POST queues the request (202) and a worker generates the draft,
+/// because the HTTP client cannot be used from request workers. Poll the GET for the result.
+pub fn handle_ai_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(AiError.NotFound) }
+    match req.route_id() {
+        ROUTE_REQUEST_DRAFT => {
+            let .Some(key) = req.header("idempotency-key") else { return error_response(AiError.InvalidBrief) }
+            let body = try { req.json<DraftRequestBody>()? } catch { http.Answered { answer } => return answer }
+            let id = try { request_draft(workspace_id, caller.user_id, body.brief, key)? } catch { e => return error_response(e) }
+            http.Response.json(202u16, DraftAcceptedBody { id: id })
+        },
+        ROUTE_READ_DRAFT => {
+            let .Some(draft_id) = req.param(1) else { return error_response(AiError.NotFound) }
+            let d = try { read_draft(workspace_id, caller.user_id, draft_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, DraftStatusBody { id: d.id.clone(), state: d.state.clone(), subject: d.subject.clone(), html_body: d.html_body.clone(), text_body: d.text_body.clone(), tokens_used: d.tokens_used, error_code: d.error_code.clone() })
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

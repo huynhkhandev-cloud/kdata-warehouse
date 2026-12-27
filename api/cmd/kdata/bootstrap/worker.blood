@@ -38,3 +38,21 @@ pub fn process_email_jobs(master_key: [u8]) -> u64 needs { sql.Db, std.sys.Rando
     }
     processed
 }
+
+/// Generates every queued AI template draft once. Without a configured key nothing is claimed,
+/// so requests wait in the queue instead of burning attempts.
+pub fn process_ai_jobs(api_key: str, model: str) -> u64 needs { sql.Db, std.sys.Random, http.Client } {
+    if api_key.len() == 0 { return 0u64 }
+    let processed: u64 = 0
+    let guard: u64 = 0
+    while guard < 1000 {
+        guard = guard + 1
+        let claimed = outbox.claim_next_job_of_kind(ai.DRAFT_JOB_KIND) ?? .None
+        let .Some(job) = claimed else { return processed }
+        let outcome = ai.run_draft_request(api_key, model, job.payload.clone())
+        let settled = outbox.settle_job(job, outcome) ?? ()
+        let _ = settled
+        processed = processed + 1
+    }
+    processed
+}
