@@ -31,3 +31,18 @@ pub fn move_run(id: str, from_state: str, to_state: str) -> bool needs { sql.Db 
     let changed = sql"UPDATE pipelines.runs SET state = $to_state, finished_at = CASE WHEN $to_state IN ('succeeded', 'failed', 'cancelled') THEN now() ELSE finished_at END WHERE id = $id AND state = $from_state".exec()?
     changed == 1
 }
+
+@derive(sql.Row)
+pub struct PipelineSummary { pub id: str, pub name: str, pub source_id: str, pub schedule_seconds: i64, pub schedule_enabled: bool }
+
+pub fn list_pipelines(workspace_id: str) -> Vec<PipelineSummary> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.id AS id, p.name AS name, p.source_id AS source_id, COALESCE(s.interval_seconds, 0)::bigint AS schedule_seconds, COALESCE(s.enabled, false) AS schedule_enabled FROM pipelines.pipelines p LEFT JOIN pipelines.schedules s ON s.pipeline_id = p.id WHERE p.workspace_id = $workspace_id ORDER BY p.name".query_as<PipelineSummary>()?
+}
+
+@derive(sql.Row)
+pub struct RunSummary { pub id: str, pub state: str, pub created_at: str }
+
+/// Newest first, at most 50.
+pub fn list_runs(workspace_id: str, pipeline_id: str) -> Vec<RunSummary> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY created_at DESC LIMIT 50".query_as<RunSummary>()?
+}

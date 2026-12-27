@@ -1,0 +1,30 @@
+namespace pipelines;
+
+fn authorize_view(workspace_id: str, actor_id: str) -> () needs { sql.Db } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+}
+
+pub fn list_workspace_pipelines(workspace_id: str, actor_id: str) -> Vec<PipelineSummary> needs { sql.Db } fails { PipelineError } {
+    authorize_view(workspace_id.clone(), actor_id)?
+    list_pipelines(workspace_id) catch { _ => fail PipelineError.Storage }
+}
+
+pub fn list_pipeline_runs(workspace_id: str, actor_id: str, pipeline_id: str) -> Vec<RunSummary> needs { sql.Db } fails { PipelineError } {
+    authorize_view(workspace_id.clone(), actor_id)?
+    let found = find_pipeline(workspace_id.clone(), pipeline_id.clone()) catch { _ => fail PipelineError.Storage }
+    let .Some(_) = found else { fail PipelineError.NotFound }
+    list_runs(workspace_id, pipeline_id) catch { _ => fail PipelineError.Storage }
+}
+
+/// One run, only if it belongs to the workspace in the path.
+pub fn read_pipeline_run(workspace_id: str, actor_id: str, run_id: str) -> RunRecord needs { sql.Db } fails { PipelineError } {
+    authorize_view(workspace_id.clone(), actor_id)?
+    let found = find_run(run_id) catch { _ => fail PipelineError.Storage }
+    let .Some(run) = found else { fail PipelineError.NotFound }
+    if run.workspace_id != workspace_id { fail PipelineError.NotFound }
+    run
+}

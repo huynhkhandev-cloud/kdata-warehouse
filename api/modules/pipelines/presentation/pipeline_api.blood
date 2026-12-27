@@ -10,6 +10,21 @@ pub struct CopyStepBody { pub source_dataset_id: str, pub target_dataset_id: str
 pub struct ScheduleBody { pub interval_seconds: i64, pub enabled: bool }
 
 @derive(std.Json)
+pub struct PipelineLine { pub id: str, pub name: str, pub source_id: str, pub schedule_seconds: i64, pub schedule_enabled: bool }
+
+@derive(std.Json)
+pub struct PipelineListBody { pub pipelines: Vec<PipelineLine> }
+
+@derive(std.Json)
+pub struct RunLine { pub id: str, pub state: str, pub created_at: str }
+
+@derive(std.Json)
+pub struct RunListBody { pub runs: Vec<RunLine> }
+
+@derive(std.Json)
+pub struct RunStateBody { pub id: str, pub pipeline_id: str, pub state: str }
+
+@derive(std.Json)
 pub struct IdBody { pub id: str }
 
 /// Route ids 600-699 belong to pipelines.
@@ -17,12 +32,18 @@ pub const ROUTE_CREATE_PIPELINE: u32 = 600u32
 pub const ROUTE_START_RUN: u32 = 601u32
 pub const ROUTE_SET_COPY_STEP: u32 = 602u32
 pub const ROUTE_SET_SCHEDULE: u32 = 603u32
+pub const ROUTE_LIST_PIPELINES: u32 = 604u32
+pub const ROUTE_LIST_RUNS: u32 = 605u32
+pub const ROUTE_READ_RUN: u32 = 606u32
 
 pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/pipelines", ROUTE_CREATE_PIPELINE)?
     b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_START_RUN)?
     b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/copy-step", ROUTE_SET_COPY_STEP)?
     b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/schedule", ROUTE_SET_SCHEDULE)?
+    b.add(.Get, "/v1/workspaces/{id}/pipelines", ROUTE_LIST_PIPELINES)?
+    b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_LIST_RUNS)?
+    b.add(.Get, "/v1/workspaces/{id}/runs/{run}", ROUTE_READ_RUN)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 600u32 && route_id < 700u32 }
@@ -58,6 +79,24 @@ pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.D
             let body = try { req.json<ScheduleBody>()? } catch { http.Answered { answer } => return answer }
             try { set_pipeline_schedule(workspace_id, caller.user_id, pipeline_id, body.interval_seconds, body.enabled)? } catch { e => return error_response(e) }
             http.Response.no_content()
+        },
+        ROUTE_LIST_PIPELINES => {
+            let rows = try { list_workspace_pipelines(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+            let items: Vec<PipelineLine> = []
+            for r in rows { items.push(PipelineLine { id: r.id.clone(), name: r.name.clone(), source_id: r.source_id.clone(), schedule_seconds: r.schedule_seconds, schedule_enabled: r.schedule_enabled }) }
+            http.Response.json(200u16, PipelineListBody { pipelines: items })
+        },
+        ROUTE_LIST_RUNS => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let rows = try { list_pipeline_runs(workspace_id, caller.user_id, pipeline_id)? } catch { e => return error_response(e) }
+            let items: Vec<RunLine> = []
+            for r in rows { items.push(RunLine { id: r.id.clone(), state: r.state.clone(), created_at: r.created_at.clone() }) }
+            http.Response.json(200u16, RunListBody { runs: items })
+        },
+        ROUTE_READ_RUN => {
+            let .Some(run_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let run = try { read_pipeline_run(workspace_id, caller.user_id, run_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, RunStateBody { id: run.id.clone(), pipeline_id: run.pipeline_id.clone(), state: run.state.clone() })
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
