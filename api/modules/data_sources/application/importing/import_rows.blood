@@ -23,7 +23,7 @@ pub fn request_import(workspace_id: str, actor_id: str, source_id: str, dataset_
     if idempotency_key.trim().len() == 0 { fail DataSourceError.InvalidName }
     let found = find_source(workspace_id.clone(), source_id.clone()) catch { _ => fail DataSourceError.Storage }
     let .Some(source) = found else { fail DataSourceError.NotFound }
-    if source.kind != "http_json" || source.status != "active" { fail DataSourceError.InvalidKind }
+    if (source.kind != "http_json" && source.kind != "csv") || source.status != "active" { fail DataSourceError.InvalidKind }
     if !kernel.endpoint_is_fetchable(source.endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
     let id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
     let stored = insert_import(id, workspace_id, actor_id, source_id, dataset_id, idempotency_key) catch { _ => fail DataSourceError.Storage }
@@ -62,8 +62,15 @@ fn fetch_rows(master_key: [u8], workspace_id: str, source: SourceRecord) -> Vec<
         http.ClientError.Response { .. } => fail DataSourceError.FetchFailed,
     }
     if response.status < 200u16 || response.status >= 300u16 { fail DataSourceError.FetchFailed }
-    let payload = try { response.json<ImportPayload>()? } catch { _ => fail DataSourceError.BadPayload }
     let rows: Vec<warehouse.RowInput> = []
+    if source.kind == "csv" {
+        // The first record is the header and is skipped; an unterminated quote parses to nothing.
+        let records = warehouse.parse_csv(std.text.from_utf8_lossy(response.body.view_of()))
+        if records.len() < 2 { fail DataSourceError.BadPayload }
+        for i in 1..records.len() { rows.push(warehouse.RowInput { cells: records[i].clone() }) }
+        return rows
+    }
+    let payload = try { response.json<ImportPayload>()? } catch { _ => fail DataSourceError.BadPayload }
     for r in payload.rows { rows.push(warehouse.RowInput { cells: r.clone() }) }
     rows
 }

@@ -59,13 +59,43 @@ test "imports refuse private endpoints, non-http sources and outsiders" {
             let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }]
             let ds = catalog.define_dataset(ws.clone(), owner.clone(), "d", "", cols)?
             let private = register_data_source(key, ws.clone(), owner.clone(), "internal", "http_json", "https://10.0.0.5/rows", "")?
-            let csv = register_data_source(key, ws.clone(), owner.clone(), "file", "csv", "file.csv", "")?
+            let csv = register_data_source(key, ws.clone(), owner.clone(), "warehouse-db", "postgres", "db.internal:5432", "")?
             let blocked = try { let _ = request_import(ws.clone(), owner.clone(), private, ds.clone(), "p1")?; DataSourceError.Internal } catch { e => e }
             assert blocked == DataSourceError.InvalidEndpoint
             let wrong_kind = try { let _ = request_import(ws.clone(), owner.clone(), csv, ds.clone(), "p2")?; DataSourceError.Internal } catch { e => e }
             assert wrong_kind == DataSourceError.InvalidKind
             let outsider = try { let _ = request_import(ws.clone(), "nobody", "x", ds.clone(), "p3")?; DataSourceError.Internal } catch { e => e }
             assert outsider == DataSourceError.NotFound
+        }
+    }
+}
+
+test "a csv source is fetched, its header skipped, and a broken file loads nothing" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Csv", "csv-${tag}")?
+            let key = [7u8; 32]
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }, catalog.ColumnSpec { name: "n", type_name: "integer", sensitive: false }]
+            let ds = catalog.define_dataset(ws.clone(), owner.clone(), "remote", "", cols)?
+            let src = register_data_source(key, ws.clone(), owner.clone(), "file", "csv", "https://files.example.com/data.csv", "")?
+
+            let good = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "c1")?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_get("/data.csv", 200, "name,n\r\n\"Smith, J\",3\r\nLee,4\r\n")
+                assert run_import(key, good.clone()) == outbox.JobOutcome.Succeeded
+            }
+            assert read_import(ws.clone(), owner.clone(), good)?.rows_loaded == 2
+
+            let broken = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "c2")?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_get("/data.csv", 200, "name,n\nOnly header row follows\n\"unterminated,5\n")
+                assert run_import(key, broken.clone()) == outbox.JobOutcome.PermanentFailure
+            }
+            assert read_import(ws.clone(), owner.clone(), broken)?.state == "failed"
+            assert warehouse.read_dataset_rows(ws.clone(), owner.clone(), ds.clone(), 10)?.len() == 2
         }
     }
 }
