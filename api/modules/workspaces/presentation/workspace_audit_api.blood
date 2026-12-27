@@ -22,9 +22,16 @@ pub fn handle_workspace_audit_request(req: http.Request) -> http.Response needs 
     let _ = try { authorize_workspace_action(workspace_id.clone(), caller.user_id, WorkspacePermission.ManageMembers)? } catch {
         WorkspaceError.Forbidden => return http.Response.error_json(403u16, "forbidden", "audit request failed"),
         WorkspaceError.NotFound => return http.Response.error_json(404u16, "workspace_not_found", "audit request failed"),
-        _ => return http.Response.error_json(503u16, "storage_unavailable", "audit request failed"),
+        WorkspaceError.Storage => return http.Response.error_json(503u16, "storage_unavailable", "audit request failed"),
+        WorkspaceError.Internal => return http.Response.error_json(500u16, "internal_error", "audit request failed"),
+        WorkspaceError.InvalidName => return http.Response.error_json(500u16, "internal_error", "audit request failed"),
+        WorkspaceError.InvalidSlug => return http.Response.error_json(500u16, "internal_error", "audit request failed"),
+        WorkspaceError.SlugTaken => return http.Response.error_json(500u16, "internal_error", "audit request failed"),
+        WorkspaceError.OwnershipLimitReached => return http.Response.error_json(500u16, "internal_error", "audit request failed"),
+        WorkspaceError.AlreadyMember => return http.Response.error_json(500u16, "internal_error", "audit request failed"),
+        WorkspaceError.InvalidRole => return http.Response.error_json(500u16, "internal_error", "audit request failed"),
     }
-    let rows = try { audit.list_events_for_reader(workspace_id, 100)? } catch { _ => return http.Response.error_json(503u16, "storage_unavailable", "audit request failed") }
+    let rows = try { audit.list_events_for_reader(workspace_id, 100)? } catch { audit.AuditError.Storage => return http.Response.error_json(503u16, "storage_unavailable", "audit request failed"), audit.AuditError.Internal => return http.Response.error_json(500u16, "internal_error", "audit request failed") }
     let events: Vec<AuditEventView> = []
     for r in rows { events.push(AuditEventView { id: r.id.clone(), actor_id: r.actor_id.clone(), action: r.action.clone(), target: r.target.clone(), detail: r.detail.clone() }) }
     http.Response.json(200u16, AuditListView { events: events })
