@@ -81,6 +81,13 @@ test "a member's template is saved, read back and used; others cannot read or wr
             assert again == EmailError.TemplateNotFound
             let outsider_reset = try { reset_workspace_template(ws.clone(), "nobody", "greet")?; EmailError.Internal } catch { e => e }
             assert outsider_reset == EmailError.TemplateNotFound
+
+            // A key that has a system default falls back to it after the workspace copy is dropped.
+            let default_subject = read_effective_template(ws.clone(), owner.clone(), "welcome")?.subject_tpl
+            save_workspace_template(ws.clone(), owner.clone(), "welcome", "Custom {{user.name}}", "<p>c</p>", "c", allowed.clone())?
+            assert read_effective_template(ws.clone(), owner.clone(), "welcome")?.subject_tpl == "Custom {{user.name}}"
+            reset_workspace_template(ws.clone(), owner.clone(), "welcome")?
+            assert read_effective_template(ws.clone(), owner.clone(), "welcome")?.subject_tpl == default_subject
         }
     }
 }
