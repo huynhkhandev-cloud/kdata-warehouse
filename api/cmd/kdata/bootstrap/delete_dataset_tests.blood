@@ -1,0 +1,40 @@
+namespace kdata;
+
+fn two_text_columns() -> Vec<catalog.ColumnSpec> {
+    [catalog.ColumnSpec { name: "id", type_name: "text", sensitive: false }, catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }]
+}
+
+test "a dataset is deleted with its rows unless something still refers to it" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let viewer = "viewer-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Del", "del-${tag}")?
+            workspaces.add_member(ws.clone(), owner.clone(), viewer.clone(), "viewer")?
+            let used = catalog.define_dataset(ws.clone(), owner.clone(), "used", "", two_text_columns())?
+            let spare = catalog.define_dataset(ws.clone(), owner.clone(), "spare", "", two_text_columns())?
+            let pipe = pipelines.create_pipeline(ws.clone(), owner.clone(), "p", "internal")?
+            pipelines.set_copy_step(ws.clone(), owner.clone(), pipe, used.clone(), spare.clone())?
+
+            let in_step = try { delete_dataset(ws.clone(), owner.clone(), used.clone())?; DeleteDatasetError.Storage } catch { e => e }
+            assert in_step == DeleteDatasetError.InUse
+            let target_in_step = try { delete_dataset(ws.clone(), owner.clone(), spare.clone())?; DeleteDatasetError.Storage } catch { e => e }
+            assert target_in_step == DeleteDatasetError.InUse
+
+            let free = catalog.define_dataset(ws.clone(), owner.clone(), "free", "", two_text_columns())?
+            let rows: Vec<warehouse.RowInput> = [warehouse.RowInput { cells: ["1", "Ada"] }]
+            let _ = warehouse.load_rows(ws.clone(), owner.clone(), free.clone(), rows)?
+            let by_viewer = try { delete_dataset(ws.clone(), viewer.clone(), free.clone())?; DeleteDatasetError.Storage } catch { e => e }
+            assert by_viewer == DeleteDatasetError.Forbidden
+            let by_stranger = try { delete_dataset(ws.clone(), "nobody-${tag}", free.clone())?; DeleteDatasetError.Storage } catch { e => e }
+            assert by_stranger == DeleteDatasetError.NotFound
+
+            delete_dataset(ws.clone(), owner.clone(), free.clone())?
+            assert warehouse.count_rows(ws.clone(), free.clone())? == 0
+            let again = try { delete_dataset(ws.clone(), owner.clone(), free.clone())?; DeleteDatasetError.Storage } catch { e => e }
+            assert again == DeleteDatasetError.NotFound
+        }
+    }
+}

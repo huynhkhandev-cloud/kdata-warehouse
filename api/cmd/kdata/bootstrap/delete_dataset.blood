@@ -1,0 +1,52 @@
+namespace kdata;
+
+pub const ROUTE_DELETE_DATASET: u32 = 1203u32
+
+pub fn register_delete_dataset_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Delete, "/v1/workspaces/{id}/datasets/{dataset}", ROUTE_DELETE_DATASET)?
+}
+
+@derive(Copy, Eq, Show)
+pub enum DeleteDatasetError { Forbidden, NotFound, InUse, Storage }
+
+fn delete_dataset_body(workspace_id: str, dataset_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = warehouse.delete_dataset_rows(workspace_id.clone(), dataset_id.clone())?
+    catalog.delete_dataset_definition(workspace_id, dataset_id)?
+}
+
+/// Deletes a dataset together with all of its rows. Editors and above. It is refused (InUse)
+/// while a pipeline copy step, a metric or a queued import still refers to the dataset, so no
+/// other definition is left pointing at nothing. Rows and definition go in one transaction.
+pub fn delete_dataset(workspace_id: str, actor_id: str, dataset_id: str) -> () needs { sql.Db, std.sys.Random } fails { DeleteDatasetError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail DeleteDatasetError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DeleteDatasetError.NotFound,
+        _ => fail DeleteDatasetError.Storage,
+    }
+    let known = catalog.dataset_exists(workspace_id.clone(), dataset_id.clone()) catch { _ => fail DeleteDatasetError.Storage }
+    if !known { fail DeleteDatasetError.NotFound }
+    let in_step = pipelines.dataset_is_in_copy_step(workspace_id.clone(), dataset_id.clone()) catch { _ => fail DeleteDatasetError.Storage }
+    let has_metric = analytics.dataset_has_metrics(workspace_id.clone(), dataset_id.clone()) catch { _ => fail DeleteDatasetError.Storage }
+    let queued = data_sources.dataset_has_queued_imports(workspace_id.clone(), dataset_id.clone()) catch { _ => fail DeleteDatasetError.Storage }
+    if in_step || has_metric || queued { fail DeleteDatasetError.InUse }
+    let removed = try {
+        sql.tx(|mut tx: sql.Tx| -> bool {
+            provide { sql.InTx(tx.id()) } { delete_dataset_body(workspace_id.clone(), dataset_id.clone())? }
+        })?
+    } catch { _ => fail DeleteDatasetError.Storage }
+    if !removed { fail DeleteDatasetError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.delete", target: dataset_id.clone(), detail: "" }) catch { _ => fail DeleteDatasetError.Storage }
+}
+
+pub fn handle_delete_dataset(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return http.Response.error_json(404u16, "not_found", "route not found") }
+    let .Some(dataset_id) = req.param(1) else { return http.Response.error_json(404u16, "not_found", "route not found") }
+    try { delete_dataset(workspace_id, caller.user_id, dataset_id)? } catch {
+        DeleteDatasetError.Forbidden => return http.Response.error_json(403u16, "forbidden", "dataset request failed"),
+        DeleteDatasetError.NotFound => return http.Response.error_json(404u16, "not_found", "dataset request failed"),
+        DeleteDatasetError.InUse => return http.Response.error_json(409u16, "dataset_in_use", "dataset is still used"),
+        DeleteDatasetError.Storage => return http.Response.error_json(503u16, "unavailable", "dataset request failed"),
+    }
+    http.Response.no_content()
+}

@@ -24,3 +24,8 @@ pub fn fail_import(id: str, error_code: str) -> () needs { sql.Db } fails { sql.
 pub fn find_source(workspace_id: str, id: str) -> Option<SourceRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, name, kind, endpoint, status FROM data_sources.sources WHERE workspace_id = $workspace_id AND id = $id".query_opt<SourceRecord>()?
 }
+
+/// True when an import into the dataset is still queued, so deleting it would strand that job.
+pub fn dataset_has_queued_imports(workspace_id: str, dataset_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM data_sources.imports WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND state = 'queued')".scalar<bool>()?
+}

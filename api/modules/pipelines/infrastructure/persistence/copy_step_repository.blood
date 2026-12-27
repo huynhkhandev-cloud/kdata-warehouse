@@ -10,3 +10,8 @@ pub fn upsert_copy_step(pipeline_id: str, source_dataset_id: str, target_dataset
 pub fn find_copy_step(pipeline_id: str) -> Option<CopyStepRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT source_dataset_id, target_dataset_id FROM pipelines.copy_steps WHERE pipeline_id = $pipeline_id".query_opt<CopyStepRecord>()?
 }
+
+/// True when any copy step of the workspace reads from or writes to the dataset.
+pub fn dataset_is_in_copy_step(workspace_id: str, dataset_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM pipelines.copy_steps c JOIN pipelines.pipelines p ON p.id = c.pipeline_id WHERE p.workspace_id = $workspace_id AND (c.source_dataset_id = $dataset_id OR c.target_dataset_id = $dataset_id))".scalar<bool>()?
+}

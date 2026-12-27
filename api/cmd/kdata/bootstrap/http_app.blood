@@ -21,6 +21,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         register_payment_webhook_route(mut b)?
         register_payment_history_route(mut b)?
         register_usage_overview_route(mut b)?
+        register_delete_dataset_route(mut b)?
         analytics.register_analytics_routes(mut b)?
         ai.register_ai_routes(mut b)?
         workspaces.register_workspace_audit_routes(mut b)?
@@ -39,6 +40,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if workspaces.owns_audit_route(route) { return workspaces.handle_workspace_audit_request(req) }
         if route == ROUTE_PAYMENT_HISTORY { return handle_payment_history(req) }
         if route == ROUTE_USAGE_OVERVIEW { return handle_usage_overview(req) }
+        if route == ROUTE_DELETE_DATASET { return handle_delete_dataset(req) }
         if route == ROUTE_PAYMENT_WEBHOOK { return handle_payment_webhook(req) }
         if ai.owns_route(route) { return ai.handle_ai_request(req) }
         if analytics.owns_route(route) { return analytics.handle_analytics_request(req) }

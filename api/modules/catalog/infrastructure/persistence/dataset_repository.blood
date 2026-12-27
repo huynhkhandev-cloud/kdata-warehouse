@@ -21,3 +21,15 @@ pub fn list_datasets(workspace_id: str) -> Vec<DatasetRecord> needs { sql.Db } f
 pub fn list_columns(workspace_id: str, dataset_id: str) -> Vec<ColumnRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT c.name AS name, c.type AS type, c.sensitive AS sensitive FROM catalog.columns c JOIN catalog.datasets d ON d.id = c.dataset_id WHERE d.workspace_id = $workspace_id AND d.id = $dataset_id ORDER BY c.position".query_as<ColumnRecord>()?
 }
+
+/// Removes a dataset and its columns. Returns false when it does not exist in the workspace.
+pub fn delete_dataset_definition(workspace_id: str, dataset_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM catalog.columns WHERE dataset_id = $dataset_id AND dataset_id IN (SELECT id FROM catalog.datasets WHERE workspace_id = $workspace_id)".exec()?
+    let changed = sql"DELETE FROM catalog.datasets WHERE workspace_id = $workspace_id AND id = $dataset_id".exec()?
+    changed == 1
+}
+
+/// True when the dataset exists in the workspace.
+pub fn dataset_exists(workspace_id: str, dataset_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM catalog.datasets WHERE workspace_id = $workspace_id AND id = $dataset_id)".scalar<bool>()?
+}
