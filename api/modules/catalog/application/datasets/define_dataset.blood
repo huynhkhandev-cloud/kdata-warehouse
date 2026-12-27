@@ -59,3 +59,20 @@ pub fn read_workspace_dataset(workspace_id: str, actor_id: str, dataset_id: str)
     }
     fail CatalogError.NotFound
 }
+
+/// Renames a dataset and/or changes its description. Editors and above. Rows and columns are
+/// keyed by id, so nothing else changes; a name another dataset already holds is refused.
+pub fn update_dataset(workspace_id: str, actor_id: str, dataset_id: str, raw_name: str, description: str) -> () needs { sql.Db, std.sys.Random } fails { CatalogError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail CatalogError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail CatalogError.NotFound,
+        _ => fail CatalogError.Storage,
+    }
+    let name = validate_identifier(raw_name) catch { _ => fail CatalogError.InvalidName }
+    let changed = try { update_dataset_details(workspace_id.clone(), dataset_id.clone(), name.clone(), description)? } catch {
+        sql.Error.UniqueViolation => fail CatalogError.DuplicateDataset,
+        _ => fail CatalogError.Storage,
+    }
+    if !changed { fail CatalogError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.update", target: dataset_id.clone(), detail: name.clone() }) catch { _ => fail CatalogError.Storage }
+}

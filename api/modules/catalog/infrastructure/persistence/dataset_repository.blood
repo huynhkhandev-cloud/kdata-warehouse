@@ -33,3 +33,9 @@ pub fn delete_dataset_definition(workspace_id: str, dataset_id: str) -> bool nee
 pub fn dataset_exists(workspace_id: str, dataset_id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM catalog.datasets WHERE workspace_id = $workspace_id AND id = $dataset_id)".scalar<bool>()?
 }
+
+/// Renames a dataset and replaces its description; false when it is not in the workspace.
+pub fn update_dataset_details(workspace_id: str, dataset_id: str, name: str, description: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"UPDATE catalog.datasets SET name = $name, description = $description WHERE workspace_id = $workspace_id AND id = $dataset_id".exec()?
+    n > 0
+}

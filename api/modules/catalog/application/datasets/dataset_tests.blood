@@ -58,3 +58,28 @@ test "a dataset is read with its columns in order and never across workspaces" {
     }
 }
 
+test "a dataset can be renamed and described again, but not onto a taken name or across workspaces" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Upd", "upd-${tag}")?
+            let cols: Vec<ColumnSpec> = [ColumnSpec { name: "item", type_name: "text", sensitive: false }]
+            let a = define_dataset(ws.clone(), owner.clone(), "alpha", "first", cols.clone())?
+            let _ = define_dataset(ws.clone(), owner.clone(), "beta", "second", cols)?
+            update_dataset(ws.clone(), owner.clone(), a.clone(), "  Gamma ", "renamed")?
+            let d = read_workspace_dataset(ws.clone(), owner.clone(), a.clone())?
+            assert d.name == "gamma" && d.description == "renamed" && d.columns.len() == 1
+            let taken = try { update_dataset(ws.clone(), owner.clone(), a.clone(), "beta", "x")?; CatalogError.Internal } catch { e => e }
+            assert taken == CatalogError.DuplicateDataset
+            let bad = try { update_dataset(ws.clone(), owner.clone(), a.clone(), "9 bad", "x")?; CatalogError.Internal } catch { e => e }
+            assert bad == CatalogError.InvalidName
+            let missing = try { update_dataset(ws.clone(), owner.clone(), "nope", "zeta", "x")?; CatalogError.Internal } catch { e => e }
+            assert missing == CatalogError.NotFound
+            let stranger = try { update_dataset(ws.clone(), "nobody", a.clone(), "zeta", "x")?; CatalogError.Internal } catch { e => e }
+            assert stranger == CatalogError.NotFound
+        }
+    }
+}
+
