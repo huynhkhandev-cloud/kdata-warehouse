@@ -117,3 +117,22 @@ test "usage history lists past and current periods newest first and pages" {
     }
 }
 
+test "the usage ledger lists recorded events newest first, pages, and hides idempotency keys" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let workspace = "ws-${kernel.new_identifier()?}"
+            assert record_usage_event(kernel.new_identifier()?, workspace.clone(), "email.send:monthly_accepted", 2, "k1")?
+            let _ = sql"UPDATE quotas.usage_events SET occurred_at = now() - interval '1 hour' WHERE workspace_id = $workspace".exec()?
+            assert record_usage_event(kernel.new_identifier()?, workspace.clone(), "ai.tokens:monthly", 50, "k2")?
+            let all = read_usage_events(workspace.clone(), 10, 0)?
+            assert all.len() == 2
+            assert all[0].dimension_key == "ai.tokens:monthly" && all[0].quantity == 50
+            assert all[1].dimension_key == "email.send:monthly_accepted" && all[1].quantity == 2
+            assert read_usage_events(workspace.clone(), 1, 1)?[0].quantity == 2
+            assert read_usage_events(workspace.clone(), 5, 2)?.len() == 0
+            assert read_usage_events("ws-other", 5, 0)?.len() == 0
+        }
+    }
+}
+

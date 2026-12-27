@@ -10,3 +10,12 @@ pub fn record_usage_event(id: str, workspace_id: str, dimension_key: str, quanti
 pub fn sum_usage_since_period_start(workspace_id: str, dimension_key: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT COALESCE(SUM(quantity), 0)::bigint FROM quotas.usage_events WHERE workspace_id = $workspace_id AND dimension_key = $dimension_key AND occurred_at >= date_trunc('month', now())".scalar<i64>()?
 }
+
+@derive(sql.Row)
+pub struct UsageEventRow { pub dimension_key: str, pub quantity: i64, pub occurred_at: str }
+
+/// Recorded usage facts of a workspace, newest first, one page at a time. The idempotency key is
+/// never returned.
+pub fn list_usage_events(workspace_id: str, limit: i64, offset: i64) -> Vec<UsageEventRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT dimension_key, quantity, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at FROM quotas.usage_events WHERE workspace_id = $workspace_id ORDER BY quotas.usage_events.occurred_at DESC, id LIMIT $limit OFFSET $offset".query_as<UsageEventRow>()?
+}

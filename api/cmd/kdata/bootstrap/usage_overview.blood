@@ -77,3 +77,38 @@ pub fn handle_usage_history(req: http.Request) -> http.Response needs { sql.Db }
     for r in rows { lines.push(UsageHistoryLine { dimension_key: r.dimension_key.clone(), allowance: r.allowance, consumed: r.consumed, reserved: r.reserved, period_start: r.period_start.clone(), period_end: r.period_end.clone() }) }
     http.Response.json(200u16, UsageHistoryBody { history: lines })
 }
+
+pub const ROUTE_USAGE_EVENTS: u32 = 1215u32
+
+@derive(std.Json)
+pub struct UsageEventLine { pub dimension_key: str, pub quantity: i64, pub occurred_at: str }
+
+@derive(std.Json)
+pub struct UsageEventsBody { pub events: Vec<UsageEventLine> }
+
+pub fn register_usage_events_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/workspaces/{id}/usage/events", ROUTE_USAGE_EVENTS)?
+}
+
+/// The usage ledger (what was recorded, when), newest first, for any member (404 otherwise).
+pub fn handle_usage_events(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return usage_not_found() }
+    let role = workspaces.find_member_role_any_status(workspace_id.clone(), caller.user_id.clone()) ?? .None
+    let .Some(_) = role else { return usage_not_found() }
+    let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+    let q = try { http.parse_query<UsageHistoryQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+        http.QueryError.MalformedQuery { .. } => return bad,
+        http.QueryError.MissingField { .. } => return bad,
+        http.QueryError.DuplicateField { .. } => return bad,
+        http.QueryError.InvalidField { .. } => return bad,
+    }
+    let rows = try { quotas.read_usage_events(workspace_id, q.limit, q.offset)? } catch {
+        quotas.QuotaError.Storage => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        quotas.QuotaError.Internal => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        quotas.QuotaError.UnknownReservation => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+    }
+    let lines: Vec<UsageEventLine> = []
+    for r in rows { lines.push(UsageEventLine { dimension_key: r.dimension_key.clone(), quantity: r.quantity, occurred_at: r.occurred_at.clone() }) }
+    http.Response.json(200u16, UsageEventsBody { events: lines })
+}
