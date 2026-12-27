@@ -1,0 +1,45 @@
+namespace kdata;
+
+pub const PAYMENT_WEBHOOK_SECRET_ENV: str = "KDATA_PAYMENT_WEBHOOK_SECRET"
+pub const ROUTE_PAYMENT_WEBHOOK: u32 = 1200u32
+
+@derive(std.Json)
+pub struct PaymentWebhookBody {
+    pub transaction_id: str,
+    pub workspace_id: str,
+    pub plan_key: str,
+    pub amount_minor: i64,
+}
+
+pub fn register_payment_webhook_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/webhooks/payments", ROUTE_PAYMENT_WEBHOOK)?
+}
+
+fn webhook_secret_or_empty() -> Vec<u8> needs { std.sys.Env } {
+    let text = std.sys.Env.var(PAYMENT_WEBHOOK_SECRET_ENV) ?? ""
+    kernel.hex_decode(text) ?? []
+}
+
+/// Payment provider callback. It has no user session: the HMAC signature over the raw body
+/// is the only credential, checked before the body is parsed. Unsigned or badly signed calls
+/// get 401 and change nothing; a valid replay returns 200 with no second effect.
+pub fn handle_payment_webhook(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env } {
+    let body_text = std.bytes.to_str(req.body_bytes()) ?? ""
+    let signature = req.header("x-signature") ?? ""
+    if !commercial.signature_is_valid(webhook_secret_or_empty(), body_text.clone(), signature) {
+        return http.Response.error_json(401u16, "invalid_signature", "webhook rejected")
+    }
+    let parsed = std.json.decode<PaymentWebhookBody>(body_text) catch { std.json.Bad { .. } => return http.Response.error_json(400u16, "malformed_body", "webhook rejected") }
+    let outcome = try {
+        commercial.apply_payment(commercial.PaymentNotice { transaction_id: parsed.transaction_id.clone(), workspace_id: parsed.workspace_id.clone(), plan_key: parsed.plan_key.clone(), amount_minor: parsed.amount_minor })?
+    } catch {
+        commercial.CommercialError.FreePlanMissing => return http.Response.error_json(422u16, "unknown_plan", "webhook rejected"),
+        commercial.CommercialError.Storage => return http.Response.error_json(503u16, "storage_unavailable", "webhook rejected"),
+        commercial.CommercialError.Internal => return http.Response.error_json(500u16, "internal_error", "webhook rejected"),
+    }
+    if outcome == commercial.PaymentOutcome.Applied { return http.Response.json(200u16, PaymentAck { status: "applied" }) }
+    http.Response.json(200u16, PaymentAck { status: "already_applied" })
+}
+
+@derive(std.Json)
+pub struct PaymentAck { pub status: str }

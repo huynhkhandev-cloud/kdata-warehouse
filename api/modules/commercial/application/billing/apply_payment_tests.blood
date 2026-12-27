@@ -1,0 +1,27 @@
+namespace commercial;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "a payment upgrades the plan once, and replays change nothing" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let ws = "ws-${kernel.new_identifier()?}"
+            provision_free_subscription(ws.clone())?
+            let notice = PaymentNotice { transaction_id: "tx-${kernel.new_identifier()?}", workspace_id: ws.clone(), plan_key: "pro", amount_minor: 49000 }
+            let first = apply_payment(PaymentNotice { transaction_id: notice.transaction_id.clone(), workspace_id: ws.clone(), plan_key: "pro", amount_minor: 49000 })?
+            assert first == PaymentOutcome.Applied
+            let again = apply_payment(PaymentNotice { transaction_id: notice.transaction_id.clone(), workspace_id: ws.clone(), plan_key: "pro", amount_minor: 49000 })?
+            assert again == PaymentOutcome.AlreadyApplied
+
+            let .Some(sub) = find_subscription_by_workspace(ws.clone())? else { fail CommercialError.Internal }
+            assert sub.plan_key == "pro"
+            let .Some(bucket) = quotas.find_current_bucket(ws.clone(), "email.send:monthly_accepted")? else { fail CommercialError.Internal }
+            assert bucket.allowance == 10000
+
+            let unknown_tx = "tx-${kernel.new_identifier()?}"
+            let unknown = try { let _ = apply_payment(PaymentNotice { transaction_id: unknown_tx, workspace_id: ws.clone(), plan_key: "nope", amount_minor: 1 })?; CommercialError.Internal } catch { e => e }
+            assert unknown == CommercialError.FreePlanMissing
+        }
+    }
+}

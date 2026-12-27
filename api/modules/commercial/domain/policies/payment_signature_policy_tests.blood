@@ -1,0 +1,15 @@
+namespace commercial;
+
+test "a correct signature verifies and tampering does not" {
+    let secret = [3u8; 32]
+    let sig = sign_payload(secret, "{\"amount\":100}")
+    assert signature_is_valid(secret, "{\"amount\":100}", sig)
+    assert !signature_is_valid(secret, "{\"amount\":999}", sig)
+    assert !signature_is_valid([4u8; 32], "{\"amount\":100}", sig)
+    assert !signature_is_valid(secret, "{\"amount\":100}", "zz")
+}
+
+test "an empty secret never verifies" {
+    let empty: Vec<u8> = []
+    assert !signature_is_valid(empty, "x", sign_payload([3u8; 32], "x"))
+}

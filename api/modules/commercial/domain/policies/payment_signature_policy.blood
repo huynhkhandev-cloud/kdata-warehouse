@@ -1,0 +1,16 @@
+namespace commercial;
+
+/// Checks a webhook signature: hex(HMAC-SHA256(secret, body)), compared in constant time.
+/// An empty secret never verifies, so an unconfigured server rejects every webhook.
+/// The header name and signing scheme are an assumption [A] until SePay's contract is confirmed.
+pub fn signature_is_valid(secret: [u8], body: str, signature_hex: str) -> bool {
+    if secret.len() == 0 { return false }
+    let expected = std.crypto.hmac_sha256(secret, std.bytes.of_str(body).view_of())
+    let given = kernel.hex_decode(signature_hex) ?? []
+    if given.len() != 32 { return false }
+    std.crypto.ct_eq(expected[0..32], given.view_of())
+}
+
+pub fn sign_payload(secret: [u8], body: str) -> str {
+    kernel.hex_encode(std.crypto.hmac_sha256(secret, std.bytes.of_str(body).view_of())[0..32])
+}

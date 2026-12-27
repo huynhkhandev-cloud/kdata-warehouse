@@ -1,0 +1,30 @@
+namespace commercial;
+
+const MIGRATION_PRO_PLAN: str = r#"
+INSERT INTO commercial.plans (id, plan_key, name) VALUES ('plan-pro', 'pro', 'Pro');
+INSERT INTO commercial.plan_versions (id, plan_id, version_number, status) VALUES ('plan-pro-v1', 'plan-pro', 1, 'published');
+INSERT INTO commercial.plan_dimensions (plan_version_id, dimension_key, kind, enabled, limit_value, period_seconds) VALUES
+    ('plan-pro-v1', 'email.send:monthly_accepted', 'bucket', true, 10000, 2592000),
+    ('plan-pro-v1', 'ai.tokens:monthly', 'bucket', true, 2000000, 2592000),
+    ('plan-pro-v1', 'pipelines.runs:monthly', 'bucket', true, 5000, 2592000),
+    ('plan-pro-v1', 'email.custom_provider', 'switch', true, NULL, NULL),
+    ('plan-pro-v1', 'ai.email_templates', 'switch', true, NULL, NULL);
+"#
+
+const MIGRATION_PAYMENTS: str = r#"
+CREATE TABLE commercial.payments (
+    transaction_id  text PRIMARY KEY,
+    workspace_id    text NOT NULL,
+    plan_key        text NOT NULL,
+    amount_minor    bigint NOT NULL CHECK (amount_minor >= 0),
+    received_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX payments_workspace_idx ON commercial.payments (workspace_id, received_at DESC);
+"#
+
+pub fn billing_migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 2026122722, name: "commercial_seed_pro_plan", up: MIGRATION_PRO_PLAN.clone() },
+        sql.Migration { version: 2026122723, name: "commercial_create_payments", up: MIGRATION_PAYMENTS.clone() },
+    ]
+}

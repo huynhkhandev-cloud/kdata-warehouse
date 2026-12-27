@@ -1,0 +1,37 @@
+namespace commercial;
+
+pub struct PaymentNotice {
+    pub transaction_id: str,
+    pub workspace_id: str,
+    pub plan_key: str,
+    pub amount_minor: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PaymentOutcome { Applied, AlreadyApplied }
+
+fn apply_in_transaction(notice: PaymentNotice) -> PaymentOutcome needs { sql.Db } fails { CommercialError, sql.Error } {
+    let version = find_latest_published_version(notice.plan_key.clone())?
+    let .Some(plan_version) = version else { fail CommercialError.FreePlanMissing }
+    let recorded = insert_payment(notice.transaction_id.clone(), notice.workspace_id.clone(), notice.plan_key.clone(), notice.amount_minor)?
+    // A replayed provider notification must not change anything a second time.
+    if !recorded { return PaymentOutcome.AlreadyApplied }
+    if !switch_subscription_plan(notice.workspace_id.clone(), plan_version.id.clone())? { fail CommercialError.Internal }
+    let buckets = list_enabled_buckets(plan_version.id.clone())?
+    for b in buckets { quotas.set_current_bucket_allowance(notice.workspace_id, b.dimension_key, b.limit_value)? }
+    PaymentOutcome.Applied
+}
+
+/// Records a verified payment and moves the workspace to the paid plan, atomically. The provider's
+/// transaction id makes webhook retries harmless. Caller must have verified the signature.
+pub fn apply_payment(notice: PaymentNotice) -> PaymentOutcome needs { sql.Db } fails { CommercialError } {
+    try {
+        sql.tx(|mut tx: sql.Tx| -> PaymentOutcome {
+            provide { sql.InTx(tx.id()) } { apply_in_transaction(PaymentNotice { transaction_id: notice.transaction_id.clone(), workspace_id: notice.workspace_id.clone(), plan_key: notice.plan_key.clone(), amount_minor: notice.amount_minor })? }
+        })?
+    } catch {
+        CommercialError.FreePlanMissing => fail CommercialError.FreePlanMissing,
+        CommercialError.Internal => fail CommercialError.Internal,
+        _ => fail CommercialError.Storage,
+    }
+}

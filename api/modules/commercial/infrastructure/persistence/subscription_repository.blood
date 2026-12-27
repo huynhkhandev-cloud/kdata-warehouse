@@ -13,3 +13,14 @@ pub struct SubscriptionRecord { pub id: str, pub plan_version_id: str, pub state
 pub fn find_subscription_by_workspace(workspace_id: str) -> Option<SubscriptionRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT s.id AS id, s.plan_version_id AS plan_version_id, s.state AS state, p.plan_key AS plan_key FROM commercial.subscriptions s JOIN commercial.plan_versions v ON v.id = s.plan_version_id JOIN commercial.plans p ON p.id = v.plan_id WHERE s.workspace_id = $workspace_id".query_opt<SubscriptionRecord>()?
 }
+
+pub fn switch_subscription_plan(workspace_id: str, plan_version_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE commercial.subscriptions SET plan_version_id = $plan_version_id, state = 'active' WHERE workspace_id = $workspace_id".exec()?
+    changed == 1
+}
+
+/// Records a payment once per provider transaction; returns whether this call recorded it.
+pub fn insert_payment(transaction_id: str, workspace_id: str, plan_key: str, amount_minor: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"INSERT INTO commercial.payments (transaction_id, workspace_id, plan_key, amount_minor) VALUES ($transaction_id, $workspace_id, $plan_key, $amount_minor) ON CONFLICT (transaction_id) DO NOTHING".exec()?
+    changed == 1
+}
