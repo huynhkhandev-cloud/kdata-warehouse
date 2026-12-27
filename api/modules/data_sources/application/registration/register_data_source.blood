@@ -1,0 +1,24 @@
+namespace data_sources;
+
+/// Registers a source. The caller must hold `EditContent` in the workspace; the credential is
+/// sealed with the workspace and source ids as context before it is stored, and is never
+/// returned by any read.
+pub fn register_data_source(master_key: [u8], workspace_id: str, actor_id: str, raw_name: str, kind_text: str, endpoint: str, secret: str) -> str needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail DataSourceError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DataSourceError.NotFound,
+        _ => fail DataSourceError.Storage,
+    }
+    let name = raw_name.trim()
+    if name.len() == 0 || name.len() > 120 { fail DataSourceError.InvalidName }
+    let kind = parse_source_kind(kind_text) catch { _ => fail DataSourceError.InvalidKind }
+    if kind == SourceKind.HttpJson && !is_acceptable_http_endpoint(endpoint) { fail DataSourceError.InvalidEndpoint }
+    let id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
+    let sealed = kernel.seal_secret(master_key, "${workspace_id}|${id}", secret) catch { _ => fail DataSourceError.Internal }
+    insert_source(id.clone(), workspace_id.clone(), name.clone(), source_kind_name(kind), endpoint.clone(), sealed) catch {
+        sql.Error.UniqueViolation => fail DataSourceError.InvalidName,
+        _ => fail DataSourceError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.register", target: id.clone(), detail: name.clone() }) catch { _ => fail DataSourceError.Storage }
+    id
+}

@@ -1,0 +1,20 @@
+namespace data_sources;
+
+const MIGRATION_SOURCES: str = r#"
+CREATE SCHEMA IF NOT EXISTS data_sources;
+CREATE TABLE data_sources.sources (
+    id             text PRIMARY KEY,
+    workspace_id   text NOT NULL,
+    name           text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    kind           text NOT NULL CHECK (kind IN ('postgres', 'csv', 'http_json')),
+    endpoint       text NOT NULL,
+    sealed_secret  text NOT NULL,
+    status         text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX sources_workspace_name_key ON data_sources.sources (workspace_id, name);
+"#
+
+pub fn data_source_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122717, name: "data_sources_create_sources", up: MIGRATION_SOURCES.clone() }]
+}

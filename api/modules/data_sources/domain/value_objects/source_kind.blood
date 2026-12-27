@@ -1,0 +1,23 @@
+namespace data_sources;
+
+@derive(Copy, Eq, Show)
+pub enum SourceKind { Postgres, Csv, HttpJson }
+
+pub fn source_kind_name(kind: SourceKind) -> str {
+    match kind { SourceKind.Postgres => "postgres", SourceKind.Csv => "csv", SourceKind.HttpJson => "http_json" }
+}
+
+pub fn parse_source_kind(text: str) -> SourceKind fails { std.Malformed } {
+    match text {
+        "postgres" => SourceKind.Postgres,
+        "csv" => SourceKind.Csv,
+        "http_json" => SourceKind.HttpJson,
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+/// Host-side rule for network sources: HTTPS only, and no credentials embedded in the URL
+/// (they belong in the sealed secret). Private-address blocking is enforced again at connect time.
+pub fn is_acceptable_http_endpoint(url: str) -> bool {
+    url.starts_with("https://") && !url.contains("@")
+}

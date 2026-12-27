@@ -1,0 +1,17 @@
+namespace data_sources;
+
+test "source kinds round trip through their names" {
+    assert parse_source_kind(source_kind_name(SourceKind.Postgres))? == SourceKind.Postgres
+    assert parse_source_kind("csv")? == SourceKind.Csv
+}
+
+test "unknown kinds are refused" {
+    let ok = try { let _ = parse_source_kind("ftp")?; true } catch { std.Malformed { .. } => false }
+    assert !ok
+}
+
+test "http endpoints must be https and free of embedded credentials" {
+    assert is_acceptable_http_endpoint("https://api.example.com/v1")
+    assert !is_acceptable_http_endpoint("http://api.example.com")
+    assert !is_acceptable_http_endpoint("https://user:pw@api.example.com")
+}

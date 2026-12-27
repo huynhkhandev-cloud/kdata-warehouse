@@ -1,0 +1,16 @@
+namespace data_sources;
+
+@derive(Copy, Eq, Show)
+pub enum DataSourceError { InvalidName, InvalidKind, InvalidEndpoint, Forbidden, NotFound, Storage, Internal }
+
+pub fn data_source_http_status(e: DataSourceError) -> u16 {
+    match e {
+        DataSourceError.InvalidName => 422u16,
+        DataSourceError.InvalidKind => 422u16,
+        DataSourceError.InvalidEndpoint => 422u16,
+        DataSourceError.Forbidden => 403u16,
+        DataSourceError.NotFound => 404u16,
+        DataSourceError.Storage => 503u16,
+        DataSourceError.Internal => 500u16,
+    }
+}

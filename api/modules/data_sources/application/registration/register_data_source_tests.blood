@@ -1,0 +1,29 @@
+namespace data_sources;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "sources are registered by editors, sealed at rest, and hidden from outsiders" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let key = [9u8; 32]
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Data", "data-${tag}")?
+            let id = register_data_source(key, ws, owner, "Warehouse", "postgres", "db.internal:5432/app", "p4ssw0rd-placeholder")?
+
+            let listed = list_sources(ws)?
+            assert listed.len() == 1
+            let .Some(sealed) = find_sealed_secret(ws, id.clone())? else { fail DataSourceError.Internal }
+            assert !sealed.contains("p4ssw0rd")
+            assert kernel.open_secret(key, "${ws}|${id}", sealed)? == "p4ssw0rd-placeholder"
+
+            let stranger = try { let _ = register_data_source(key, ws, "stranger", "X", "csv", "file", "s")?; DataSourceError.Internal } catch { e => e }
+            assert stranger == DataSourceError.NotFound
+            let bad_kind = try { let _ = register_data_source(key, ws, owner, "Y", "ftp", "x", "s")?; DataSourceError.Internal } catch { e => e }
+            assert bad_kind == DataSourceError.InvalidKind
+            let plain_http = try { let _ = register_data_source(key, ws, owner, "Z", "http_json", "http://x.example", "s")?; DataSourceError.Internal } catch { e => e }
+            assert plain_http == DataSourceError.InvalidEndpoint
+        }
+    }
+}

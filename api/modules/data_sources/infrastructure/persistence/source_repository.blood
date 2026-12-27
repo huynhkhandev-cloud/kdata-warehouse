@@ -1,0 +1,17 @@
+namespace data_sources;
+
+@derive(sql.Row)
+pub struct SourceRecord { pub id: str, pub name: str, pub kind: str, pub endpoint: str, pub status: str }
+
+pub fn insert_source(id: str, workspace_id: str, name: str, kind: str, endpoint: str, sealed_secret: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO data_sources.sources (id, workspace_id, name, kind, endpoint, sealed_secret) VALUES ($id, $workspace_id, $name, $kind, $endpoint, $sealed_secret)".exec()?
+}
+
+/// Listing never returns the sealed secret.
+pub fn list_sources(workspace_id: str) -> Vec<SourceRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, kind, endpoint, status FROM data_sources.sources WHERE workspace_id = $workspace_id ORDER BY name".query_as<SourceRecord>()?
+}
+
+pub fn find_sealed_secret(workspace_id: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT sealed_secret FROM data_sources.sources WHERE workspace_id = $workspace_id AND id = $id".scalar_opt<str>()?
+}
