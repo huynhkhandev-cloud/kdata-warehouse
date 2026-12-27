@@ -1,0 +1,46 @@
+namespace platform_admin;
+
+@derive(std.Json)
+pub struct SetLimitBody { pub value: i64 }
+
+@derive(std.Json)
+pub struct SuspendBody { pub reason: str }
+
+/// Route ids 800-899 belong to platform administration.
+pub const ROUTE_SET_LIMIT: u32 = 800u32
+pub const ROUTE_SUSPEND: u32 = 801u32
+pub const ROUTE_REACTIVATE: u32 = 802u32
+
+pub fn register_admin_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Put, "/v1/admin/limits/{key}", ROUTE_SET_LIMIT)?
+    b.add(.Post, "/v1/admin/workspaces/{id}/suspend", ROUTE_SUSPEND)?
+    b.add(.Post, "/v1/admin/workspaces/{id}/reactivate", ROUTE_REACTIVATE)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 800u32 && route_id < 900u32 }
+
+fn error_response(e: AdminError) -> http.Response {
+    http.Response.error_json(admin_http_status(e), "admin_error", "admin request failed")
+}
+
+pub fn handle_admin_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(subject) = req.param(0) else { return error_response(AdminError.NotFound) }
+    match req.route_id() {
+        ROUTE_SET_LIMIT => {
+            let body = try { req.json<SetLimitBody>()? } catch { http.Answered { answer } => return answer }
+            try { set_platform_limit(caller.user_id, subject, body.value)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_SUSPEND => {
+            let body = try { req.json<SuspendBody>()? } catch { http.Answered { answer } => return answer }
+            try { suspend_workspace(caller.user_id, subject, body.reason)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_REACTIVATE => {
+            try { reactivate_workspace(caller.user_id, subject)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

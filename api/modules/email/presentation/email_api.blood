@@ -1,0 +1,49 @@
+namespace email;
+
+@derive(std.Json)
+pub struct VariableBody { pub name: str, pub value: str }
+
+@derive(std.Json)
+pub struct SendEmailBody { pub template_key: str, pub recipient: str, pub variables: Vec<VariableBody> }
+
+@derive(std.Json)
+pub struct DeliveryAcceptedBody { pub id: str }
+
+/// Route ids 900-999 belong to email.
+pub const ROUTE_SEND_EMAIL: u32 = 900u32
+
+pub fn register_email_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/emails", ROUTE_SEND_EMAIL)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 900u32 && route_id < 1000u32 }
+
+/// The variable names templates may use. Templates referencing anything else are refused.
+fn template_variable_registry() -> Vec<str> { ["workspace.name", "user.name"] }
+
+fn error_response(e: EmailError) -> http.Response {
+    http.Response.error_json(email_http_status(e), "email_error", "email request failed")
+}
+
+/// Accepts an email for delivery (HTTP 202). Callers need workspace edit rights and must send an
+/// `Idempotency-Key` header, so a retried request never sends or bills twice.
+pub fn handle_email_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(EmailError.TemplateNotFound) }
+    let .Some(key) = req.header("idempotency-key") else { return http.Response.error_json(400u16, "idempotency_key_required", "Idempotency-Key header is required") }
+    let body = try { req.json<SendEmailBody>()? } catch { http.Answered { answer } => return answer }
+    let _ = try { workspaces.authorize_workspace_action(workspace_id.clone(), caller.user_id.clone(), workspaces.WorkspacePermission.EditContent)? } catch {
+        workspaces.WorkspaceError.Forbidden => return http.Response.error_json(403u16, "forbidden", "email request failed"),
+        workspaces.WorkspaceError.NotFound => return http.Response.error_json(404u16, "workspace_not_found", "email request failed"),
+        _ => return error_response(EmailError.Storage),
+    }
+    let vars: Vec<TemplateVariable> = []
+    for v in body.variables { vars.push(TemplateVariable { name: v.name.clone(), value: v.value.clone() }) }
+    let id = try {
+        send_email(SendEmailRequest {
+            workspace_id: workspace_id, template_key: body.template_key, recipient: body.recipient,
+            variables: vars, idempotency_key: key, allowed_variables: template_variable_registry(),
+        })?
+    } catch { e => return error_response(e) }
+    http.Response.json(202u16, DeliveryAcceptedBody { id: id })
+}

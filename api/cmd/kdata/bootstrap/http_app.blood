@@ -14,6 +14,9 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         workspaces.register_workspace_routes(mut b)?
         data_sources.register_data_source_routes(mut b)?
         pipelines.register_pipeline_routes(mut b)?
+        catalog.register_catalog_routes(mut b)?
+        platform_admin.register_admin_routes(mut b)?
+        email.register_email_routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -23,6 +26,9 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if workspaces.owns_route(route) { return workspaces.handle_workspace_request(req) }
         if data_sources.owns_route(route) { return data_sources.handle_data_source_request(req, master_key_or_empty()) }
         if pipelines.owns_route(route) { return pipelines.handle_pipeline_request(req) }
+        if catalog.owns_route(route) { return catalog.handle_catalog_request(req) }
+        if platform_admin.owns_route(route) { return platform_admin.handle_admin_request(req) }
+        if email.owns_route(route) { return email.handle_email_request(req) }
         http.Response.error_json(404u16, "not_found", "route not found")
     }
 }

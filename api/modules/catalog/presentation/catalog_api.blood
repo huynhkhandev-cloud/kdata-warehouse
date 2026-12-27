@@ -1,0 +1,52 @@
+namespace catalog;
+
+@derive(std.Json)
+pub struct ColumnBody { pub name: str, pub type_name: str, pub sensitive: bool }
+
+@derive(std.Json)
+pub struct DefineDatasetBody { pub name: str, pub description: str, pub columns: Vec<ColumnBody> }
+
+@derive(std.Json)
+pub struct DatasetBody { pub id: str, pub name: str, pub description: str }
+
+@derive(std.Json)
+pub struct DatasetListBody { pub datasets: Vec<DatasetBody> }
+
+@derive(std.Json)
+pub struct DatasetCreatedBody { pub id: str }
+
+/// Route ids 700-799 belong to the catalog.
+pub const ROUTE_DEFINE_DATASET: u32 = 700u32
+pub const ROUTE_LIST_DATASETS: u32 = 701u32
+
+pub fn register_catalog_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/datasets", ROUTE_DEFINE_DATASET)?
+    b.add(.Get, "/v1/workspaces/{id}/datasets", ROUTE_LIST_DATASETS)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 700u32 && route_id < 800u32 }
+
+fn error_response(e: CatalogError) -> http.Response {
+    http.Response.error_json(catalog_http_status(e), "catalog_error", "catalog request failed")
+}
+
+pub fn handle_catalog_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(CatalogError.NotFound) }
+    match req.route_id() {
+        ROUTE_DEFINE_DATASET => {
+            let body = try { req.json<DefineDatasetBody>()? } catch { http.Answered { answer } => return answer }
+            let specs: Vec<ColumnSpec> = []
+            for c in body.columns { specs.push(ColumnSpec { name: c.name.clone(), type_name: c.type_name.clone(), sensitive: c.sensitive }) }
+            let id = try { define_dataset(workspace_id, caller.user_id, body.name, body.description, specs)? } catch { e => return error_response(e) }
+            http.Response.json(201u16, DatasetCreatedBody { id: id })
+        },
+        ROUTE_LIST_DATASETS => {
+            let rows = try { list_workspace_datasets(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+            let items: Vec<DatasetBody> = []
+            for r in rows { items.push(DatasetBody { id: r.id.clone(), name: r.name.clone(), description: r.description.clone() }) }
+            http.Response.json(200u16, DatasetListBody { datasets: items })
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}
