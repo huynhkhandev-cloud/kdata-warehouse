@@ -1,0 +1,17 @@
+namespace email;
+
+/// Stores the workspace's own Postmark server token, sealed with the workspace id as context.
+/// Only members with `UpdateWorkspace` (owners and admins) may change it.
+pub fn configure_postmark(master_key: [u8], workspace_id: str, actor_id: str, from_address: str, server_token: str) -> () needs { sql.Db, std.sys.Random } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.UpdateWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.Suppressed,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    let sender = normalize_recipient(from_address) catch { _ => fail EmailError.InvalidRecipient }
+    if server_token.trim().len() == 0 { fail EmailError.MissingVariable }
+    let id = kernel.new_identifier() catch { _ => fail EmailError.Internal }
+    let sealed = kernel.seal_secret(master_key, "${workspace_id}|${id}", server_token) catch { _ => fail EmailError.Internal }
+    replace_provider_config(id.clone(), workspace_id.clone(), sender, sealed) catch { _ => fail EmailError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.provider.configure", target: id.clone(), detail: "postmark" }) catch { _ => fail EmailError.Storage }
+}

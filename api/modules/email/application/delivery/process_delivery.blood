@@ -1,0 +1,24 @@
+namespace email;
+
+/// Delivers one queued email through the workspace's configured provider and settles it.
+/// With no provider configured the job is retried later rather than failed, so mail queued before
+/// setup is sent once the tenant configures a provider. A credential that cannot be opened is a
+/// permanent failure. The token exists only inside this call.
+pub fn process_delivery(master_key: [u8], delivery_id: str) -> outbox.JobOutcome needs { sql.Db, std.sys.Random, std.sys.Stdio, http.Client } {
+    let record = find_delivery(delivery_id.clone()) ?? .None
+    let .Some(delivery) = record else { return outbox.JobOutcome.PermanentFailure }
+    if delivery.state != "queued" { return outbox.JobOutcome.Succeeded }
+    let config = find_active_provider_config(delivery.workspace_id.clone()) ?? .None
+    let .Some(provider) = config else { return outbox.JobOutcome.RetryLater }
+    let content = find_delivery_content(delivery_id.clone()) ?? .None
+    let .Some(body) = content else { return outbox.JobOutcome.PermanentFailure }
+    let token = try { kernel.open_secret(master_key, "${delivery.workspace_id}|${provider.id}", provider.sealed_secret.clone())? } catch {
+        kernel.SealFault.BadKey => return outbox.JobOutcome.PermanentFailure,
+        kernel.SealFault.SealFailed => return outbox.JobOutcome.PermanentFailure,
+        kernel.SealFault.OpenFailed => return outbox.JobOutcome.PermanentFailure,
+        kernel.SealFault.Malformed => return outbox.JobOutcome.PermanentFailure,
+        kernel.SealFault.Entropy => return outbox.JobOutcome.PermanentFailure,
+    }
+    let result = send_via_postmark(token, provider.from_address.clone(), body.recipient.clone(), body.subject.clone(), body.html_body.clone(), body.text_body.clone())
+    settle_delivery_result(delivery_id, result)
+}

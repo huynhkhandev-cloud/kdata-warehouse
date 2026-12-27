@@ -32,7 +32,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if pipelines.owns_route(route) { return pipelines.handle_pipeline_request(req) }
         if catalog.owns_route(route) { return catalog.handle_catalog_request(req) }
         if platform_admin.owns_route(route) { return platform_admin.handle_admin_request(req) }
-        if email.owns_route(route) { return email.handle_email_request(req) }
+        if email.owns_route(route) { return email.handle_email_request(req, master_key_or_empty()) }
         if workspaces.owns_audit_route(route) { return workspaces.handle_workspace_audit_request(req) }
         if route == ROUTE_PAYMENT_WEBHOOK { return handle_payment_webhook(req) }
         if analytics.owns_route(route) { return analytics.handle_analytics_request(req) }

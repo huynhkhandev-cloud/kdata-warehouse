@@ -1,0 +1,40 @@
+namespace email;
+
+pub const POSTMARK_ENDPOINT: str = "https://api.postmarkapp.com/email"
+
+@derive(std.Json)
+pub struct PostmarkMessage {
+    pub From: str,
+    pub To: str,
+    pub Subject: str,
+    pub HtmlBody: str,
+    pub TextBody: str,
+    pub MessageStream: str,
+}
+
+/// Maps Postmark's HTTP status to what the delivery layer should do next: 2xx accepted,
+/// 429 and 5xx are worth retrying, other 4xx (bad token, rejected recipient) never succeed.
+pub fn classify_postmark_status(status: u16) -> ProviderResult {
+    if status >= 200u16 && status < 300u16 { return ProviderResult.Accepted }
+    if status == 429u16 || status >= 500u16 { return ProviderResult.TransientFailure }
+    ProviderResult.PermanentFailure
+}
+
+/// Sends one message through Postmark with the workspace's own server token. Network failures
+/// are transient. The token is never logged or returned.
+pub fn send_via_postmark(server_token: str, from: str, to: str, subject: str, html: str, text: str) -> ProviderResult needs { http.Client } {
+    let message = PostmarkMessage { From: from.clone(), To: to.clone(), Subject: subject.clone(), HtmlBody: html.clone(), TextBody: text.clone(), MessageStream: "outbound" }
+    let request = try {
+        http.ClientRequest.post(POSTMARK_ENDPOINT).with_header("X-Postmark-Server-Token", server_token)?.with_header("Accept", "application/json")?.with_json(message)
+    } catch {
+        http.InvalidHeader.EmptyName => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.BadNameByte { .. } => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.BadValueByte { .. } => return ProviderResult.PermanentFailure,
+        http.InvalidHeader.EmptyBearerToken => return ProviderResult.PermanentFailure,
+    }
+    let response = try { http.Client.execute(request)? } catch {
+        http.ClientError.Request { .. } => return ProviderResult.TransientFailure,
+        http.ClientError.Response { .. } => return ProviderResult.TransientFailure,
+    }
+    classify_postmark_status(response.status)
+}

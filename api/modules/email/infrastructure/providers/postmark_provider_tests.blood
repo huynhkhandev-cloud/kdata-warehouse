@@ -1,0 +1,27 @@
+namespace email;
+
+test "postmark statuses map to accepted, retry or permanent failure" {
+    assert classify_postmark_status(200u16) == ProviderResult.Accepted
+    assert classify_postmark_status(429u16) == ProviderResult.TransientFailure
+    assert classify_postmark_status(503u16) == ProviderResult.TransientFailure
+    assert classify_postmark_status(401u16) == ProviderResult.PermanentFailure
+    assert classify_postmark_status(422u16) == ProviderResult.PermanentFailure
+}
+
+test "a message is posted to the provider and its answer is classified" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/email", 200, "{\"ErrorCode\":0,\"Message\":\"OK\"}")
+        assert send_via_postmark("token-placeholder", "from@example.com", "to@example.com", "Hi", "<p>Hi</p>", "Hi") == ProviderResult.Accepted
+    }
+}
+
+test "a rejected token is a permanent failure and an outage is transient" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/email", 401, "{\"ErrorCode\":10}")
+        assert send_via_postmark("bad", "f@example.com", "t@example.com", "s", "h", "t") == ProviderResult.PermanentFailure
+    }
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/email", 503, "")
+        assert send_via_postmark("tok", "f@example.com", "t@example.com", "s", "h", "t") == ProviderResult.TransientFailure
+    }
+}

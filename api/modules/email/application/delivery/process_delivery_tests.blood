@@ -1,0 +1,49 @@
+namespace email;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL; the provider is a stub.
+
+fn welcome(workspace: str, key: str) -> SendEmailRequest {
+    SendEmailRequest {
+        workspace_id: workspace.clone(), template_key: "welcome", recipient: "to@example.com",
+        variables: [TemplateVariable { name: "workspace.name", value: "Acme" }, TemplateVariable { name: "user.name", value: "Ada" }],
+        idempotency_key: key.clone(), allowed_variables: ["workspace.name", "user.name"],
+    }
+}
+
+test "queued mail waits for a provider, then is delivered, settled and not sent twice" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Mail", "mail-${tag}")?
+            let key = [5u8; 32]
+
+            let first = send_email(welcome(ws.clone(), "m1"))?
+            provide { http.Client.Stub(.empty()) } {
+                // No provider configured yet: the job must be retried, not failed.
+                assert process_delivery(key, first.clone()) == outbox.JobOutcome.RetryLater
+
+                configure_postmark(key, ws.clone(), owner.clone(), "noreply@example.com", "server-token-placeholder")?
+                http.ClientStubCtrl.on_post("/email", 200, "{\"ErrorCode\":0}")
+                assert process_delivery(key, first.clone()) == outbox.JobOutcome.Succeeded
+                let .Some(done) = find_delivery(first.clone())? else { fail EmailError.Internal }
+                assert done.state == "sent"
+                // A repeat of the same job must not call the provider or double-count quota.
+                assert process_delivery(key, first.clone()) == outbox.JobOutcome.Succeeded
+            }
+
+            let second = send_email(welcome(ws.clone(), "m2"))?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_post("/email", 401, "{\"ErrorCode\":10}")
+                assert process_delivery(key, second.clone()) == outbox.JobOutcome.PermanentFailure
+                let .Some(failed) = find_delivery(second)? else { fail EmailError.Internal }
+                assert failed.state == "failed"
+            }
+
+            let member = "user-${kernel.new_identifier()?}"
+            let denied = try { configure_postmark(key, ws.clone(), member, "x@example.com", "t")?; EmailError.Internal } catch { e => e }
+            assert denied == EmailError.TemplateNotFound
+        }
+    }
+}

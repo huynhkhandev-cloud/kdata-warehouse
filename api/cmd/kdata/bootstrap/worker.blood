@@ -1,7 +1,7 @@
 namespace kdata;
 
-/// Runs every due pipeline job once and returns how many it processed. Email delivery jobs are
-/// deliberately not claimed: no provider adapter exists, so taking them would only burn attempts.
+/// Runs every due pipeline job once and returns how many it processed. Email jobs are handled by
+/// `process_email_jobs`.
 pub fn process_pipeline_jobs() -> u64 needs { sql.Db, std.sys.Random } {
     let processed: u64 = 0
     let guard: u64 = 0
@@ -15,6 +15,23 @@ pub fn process_pipeline_jobs() -> u64 needs { sql.Db, std.sys.Random } {
             pipelines.ExecutionResult.NotRunnable => outbox.JobOutcome.Succeeded,
             pipelines.ExecutionResult.Failed => outbox.JobOutcome.PermanentFailure,
         }
+        let settled = outbox.settle_job(job, outcome) ?? ()
+        let _ = settled
+        processed = processed + 1
+    }
+    processed
+}
+
+/// Delivers every due email job once through each workspace's own provider. Jobs for workspaces
+/// with no provider are retried later with backoff, never dropped.
+pub fn process_email_jobs(master_key: [u8]) -> u64 needs { sql.Db, std.sys.Random, std.sys.Stdio, http.Client } {
+    let processed: u64 = 0
+    let guard: u64 = 0
+    while guard < 1000 {
+        guard = guard + 1
+        let claimed = outbox.claim_next_job_of_kind(email.DELIVERY_JOB_KIND) ?? .None
+        let .Some(job) = claimed else { return processed }
+        let outcome = email.process_delivery(master_key, job.payload.clone())
         let settled = outbox.settle_job(job, outcome) ?? ()
         let _ = settled
         processed = processed + 1
