@@ -51,6 +51,9 @@ test "a source's credential can be rotated by editors and the old sealed value i
             let _ = disable_data_source(ws.clone(), owner.clone(), src.clone())?
             let off = try { rotate_source_secret(key, ws.clone(), owner.clone(), src.clone(), "x")?; DataSourceError.Internal } catch { e => e }
             assert off == DataSourceError.NotFound
+            let disabled_logged = false
+            for e in audit.list_events_for_reader(ws.clone(), 50)? { if e.action == "data_source.disable" && e.target == src { disabled_logged = true } }
+            assert disabled_logged
         }
     }
 }

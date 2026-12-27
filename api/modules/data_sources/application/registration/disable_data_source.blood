@@ -3,8 +3,9 @@ namespace data_sources;
 /// Switches a source off so no new import can be requested from it. Imports already queued fail
 /// permanently when the worker reaches them, since it re-checks the source. The sealed credential
 /// and the history stay. Disabling an already disabled source reads as not found.
-pub fn disable_data_source(workspace_id: str, actor_id: str, source_id: str) -> () needs { sql.Db } fails { DataSourceError } {
-    authorize_edit(workspace_id.clone(), actor_id)?
-    let done = disable_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+pub fn disable_data_source(workspace_id: str, actor_id: str, source_id: str) -> () needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    authorize_edit(workspace_id.clone(), actor_id.clone())?
+    let done = disable_source(workspace_id.clone(), source_id.clone()) catch { _ => fail DataSourceError.Storage }
     if !done { fail DataSourceError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.disable", target: source_id.clone(), detail: "" }) catch { _ => fail DataSourceError.Storage }
 }

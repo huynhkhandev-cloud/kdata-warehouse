@@ -111,6 +111,9 @@ test "one pipeline can be read with its copy step and schedule, and only inside 
             assert full.summary.schedule_seconds == 3600 && full.summary.schedule_enabled
             let .Some(step) = full.copy_step else { fail PipelineError.Internal }
             assert step.source_dataset_id == source && step.target_dataset_id == target
+            let step_logged = false
+            for e in audit.list_events_for_reader(ws.clone(), 50)? { if e.action == "pipeline.copy_step.set" && e.target == p { step_logged = true } }
+            assert step_logged
             let wrong_ws = try { let _ = read_pipeline(other.clone(), owner.clone(), p.clone())?; PipelineError.Internal } catch { e => e }
             assert wrong_ws == PipelineError.NotFound
         }
