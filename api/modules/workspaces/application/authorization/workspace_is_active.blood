@@ -1,0 +1,7 @@
+namespace workspaces;
+
+/// Whether background work may still act for this workspace. Reads as false when the status
+/// cannot be read, so unattended work stops instead of running for a workspace in doubt.
+pub fn workspace_is_active(workspace_id: str) -> bool needs { sql.Db } {
+    workspace_status_is_active(workspace_id) ?? false
+}

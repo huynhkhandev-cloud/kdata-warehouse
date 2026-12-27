@@ -32,6 +32,11 @@ pub fn execute_pipeline_run(run_id: str) -> ExecutionResult needs { sql.Db, std.
     let .Some(record) = run else { return ExecutionResult.NotRunnable }
     if record.state != "queued" { return ExecutionResult.NotRunnable }
     if !advanced(run_id.clone(), RunState.Queued, RunState.Running) { return ExecutionResult.NotRunnable }
+    // A suspended or deleted workspace does no unattended work; the run fails and its quota is released.
+    if !workspaces.workspace_is_active(record.workspace_id.clone()) {
+        let _ = advanced(run_id, RunState.Running, RunState.Failed)
+        return ExecutionResult.Failed
+    }
 
     let step = find_copy_step(record.pipeline_id.clone()) ?? .None
     let .Some(copy) = step else {

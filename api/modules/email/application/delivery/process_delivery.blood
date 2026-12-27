@@ -8,6 +8,7 @@ pub fn process_delivery(master_key: [u8], delivery_id: str) -> outbox.JobOutcome
     let record = find_delivery(delivery_id.clone()) ?? .None
     let .Some(delivery) = record else { return outbox.JobOutcome.PermanentFailure }
     if delivery.state != "queued" { return outbox.JobOutcome.Succeeded }
+    if !workspaces.workspace_is_active(delivery.workspace_id.clone()) { return settle_delivery_result(delivery_id, ProviderResult.PermanentFailure) }
     let config = find_active_provider_config(delivery.workspace_id.clone()) ?? .None
     let .Some(provider) = config else { return outbox.JobOutcome.RetryLater }
     let content = find_delivery_content(delivery_id.clone()) ?? .None

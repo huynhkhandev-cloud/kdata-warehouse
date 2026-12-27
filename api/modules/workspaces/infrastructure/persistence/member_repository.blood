@@ -8,9 +8,10 @@ pub fn insert_member(workspace_id: str, user_id: str, role: str) -> () needs { s
 }
 
 pub fn find_member_role(workspace_id: str, user_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    // A soft-deleted workspace has no members as far as every caller is concerned, so every module
-    // that authorizes through this lookup stops serving it at once.
-    sql"SELECT m.role FROM workspaces.members m JOIN workspaces.workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = $workspace_id AND m.user_id = $user_id AND w.status <> 'soft_deleted'".scalar_opt<str>()?
+    // Only an active workspace has members as far as tenant callers are concerned: suspended and
+    // soft-deleted ones answer as if absent, so every module that authorizes through this lookup
+    // stops serving them at once. Operators act through their own path, not this one.
+    sql"SELECT m.role FROM workspaces.members m JOIN workspaces.workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = $workspace_id AND m.user_id = $user_id AND w.status = 'active'".scalar_opt<str>()?
 }
 
 pub fn list_members(workspace_id: str) -> Vec<MemberRecord> needs { sql.Db } fails { sql.Error } {

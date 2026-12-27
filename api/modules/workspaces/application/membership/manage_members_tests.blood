@@ -42,3 +42,23 @@ test "roles change, members leave, and the owner can never be demoted or removed
         }
     }
 }
+
+test "a suspended workspace answers as absent to members until it is reactivated" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = create_workspace(owner.clone(), "Sus", "sus-${tag}")?
+            assert workspace_is_active(ws.clone())
+            assert set_workspace_status(ws.clone(), "suspended")?
+            assert !workspace_is_active(ws.clone())
+            let blocked = try { let _ = list_workspace_members(ws.clone(), owner.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert blocked == WorkspaceError.NotFound
+            // Still listed for the owner, so they can see why nothing works.
+            assert list_workspaces_for_user(owner.clone())?.len() == 1
+            assert set_workspace_status(ws.clone(), "active")?
+            assert list_workspace_members(ws.clone(), owner.clone())?.len() == 1
+        }
+    }
+}
