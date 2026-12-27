@@ -7,13 +7,14 @@ pub struct DashboardView { pub id: str, pub name: str, pub values: Vec<Dashboard
 
 fn create_in_transaction(workspace_id: str, actor_id: str, name: str, metric_ids: Vec<str>) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError, sql.Error } {
     let id = kernel.new_identifier() catch { _ => fail AnalyticsError.Internal }
-    insert_dashboard(id.clone(), workspace_id.clone(), name, actor_id)?
+    insert_dashboard(id.clone(), workspace_id.clone(), name.clone(), actor_id.clone())?
     for i in 0..metric_ids.len() {
         // Each metric must belong to this workspace, so a dashboard can never show another tenant's data.
         let found = find_metric(workspace_id, metric_ids[i])?
         let .Some(_) = found else { fail AnalyticsError.NotFound }
         insert_dashboard_item(id, metric_ids[i], i.to_i64())?
     }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dashboard.create", target: id.clone(), detail: name.clone() }) catch { _ => fail AnalyticsError.Storage }
     id
 }
 
@@ -63,8 +64,8 @@ fn delete_in_transaction(workspace_id: str, dashboard_id: str) -> () needs { sql
 }
 
 /// Removes a dashboard and its item list; the metrics themselves stay. Needs edit rights.
-pub fn delete_dashboard(workspace_id: str, actor_id: str, dashboard_id: str) -> () needs { sql.Db } fails { AnalyticsError } {
-    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.EditContent)?
+pub fn delete_dashboard(workspace_id: str, actor_id: str, dashboard_id: str) -> () needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
     try {
         sql.tx(|mut tx: sql.Tx| -> () {
             provide { sql.InTx(tx.id()) } { delete_in_transaction(workspace_id.clone(), dashboard_id.clone())? }
@@ -73,4 +74,5 @@ pub fn delete_dashboard(workspace_id: str, actor_id: str, dashboard_id: str) -> 
         AnalyticsError.NotFound => fail AnalyticsError.NotFound,
         _ => fail AnalyticsError.Storage,
     }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dashboard.delete", target: dashboard_id.clone(), detail: "" }) catch { _ => fail AnalyticsError.Storage }
 }

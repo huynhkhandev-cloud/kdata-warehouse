@@ -90,6 +90,7 @@ test "a dashboard shows computed metrics in order and refuses another workspace'
             assert outsider == AnalyticsError.NotFound
             let pinned = try { delete_metric(ws, owner, total.clone())?; AnalyticsError.Internal } catch { e => e }
             assert pinned == AnalyticsError.DuplicateMetric
+            let dash_id = dash.clone()
             delete_dashboard(ws, owner, dash.clone())?
             let gone = try { let _ = read_dashboard(ws, owner, dash.clone())?; AnalyticsError.Internal } catch { e => e }
             assert gone == AnalyticsError.NotFound
@@ -98,13 +99,17 @@ test "a dashboard shows computed metrics in order and refuses another workspace'
             assert compute_metric(ws, owner, total.clone())? == "5.5"
             delete_metric(ws, owner, total.clone())?
             let trail = audit.list_events_for_reader(ws.clone(), 50)?
+            let made = false
+            let removed = false
             let renamed = false
             let deleted = false
             for e in trail {
                 if e.action == "metric.rename" && e.detail == "row_count" { renamed = true }
                 if e.action == "metric.delete" && e.target == total { deleted = true }
+                if e.action == "dashboard.create" && e.detail == "Overview" { made = true }
+                if e.action == "dashboard.delete" && e.target == dash_id { removed = true }
             }
-            assert renamed && deleted
+            assert renamed && deleted && made && removed
             let missing = try { let _ = compute_metric(ws, owner, total)?; AnalyticsError.Internal } catch { e => e }
             assert missing == AnalyticsError.NotFound
         }
