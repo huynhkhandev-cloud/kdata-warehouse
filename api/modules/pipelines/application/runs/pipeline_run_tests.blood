@@ -34,3 +34,33 @@ test "runs reserve quota, are idempotent, advance legally and settle quota" {
         }
     }
 }
+
+test "a queued run can be cancelled once, never a running one, and only inside its own workspace" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Cx", "cx-${tag}")?
+            let other = workspaces.create_workspace(owner.clone(), "Cx2", "cx2-${tag}")?
+            let pipeline = create_pipeline(ws.clone(), owner.clone(), "p", "internal")?
+            let run = start_pipeline_run(ws.clone(), owner.clone(), pipeline.clone(), "c1")?
+            let foreign = try { cancel_pipeline_run(other.clone(), owner.clone(), run.clone())?; PipelineError.Internal } catch { e => e }
+            assert foreign == PipelineError.NotFound
+            let stranger = try { cancel_pipeline_run(ws.clone(), "nobody", run.clone())?; PipelineError.Internal } catch { e => e }
+            assert stranger == PipelineError.NotFound
+            cancel_pipeline_run(ws.clone(), owner.clone(), run.clone())?
+            assert read_pipeline_run(ws.clone(), owner.clone(), run.clone())?.state == "cancelled"
+            let twice = try { cancel_pipeline_run(ws.clone(), owner.clone(), run.clone())?; PipelineError.Internal } catch { e => e }
+            assert twice == PipelineError.InvalidTransition
+            // A cancelled run is never executed by the worker.
+            assert execute_pipeline_run(run.clone()) == ExecutionResult.NotRunnable
+
+            let running = start_pipeline_run(ws.clone(), owner.clone(), pipeline.clone(), "c2")?
+            advance_pipeline_run(running.clone(), RunState.Queued, RunState.Running)?
+            let busy = try { cancel_pipeline_run(ws.clone(), owner.clone(), running.clone())?; PipelineError.Internal } catch { e => e }
+            assert busy == PipelineError.InvalidTransition
+        }
+    }
+}
+

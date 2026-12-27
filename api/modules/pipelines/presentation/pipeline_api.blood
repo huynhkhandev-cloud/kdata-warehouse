@@ -44,6 +44,7 @@ pub const ROUTE_READ_RUN: u32 = 606u32
 pub const ROUTE_DELETE_PIPELINE: u32 = 607u32
 pub const ROUTE_READ_PIPELINE: u32 = 608u32
 pub const ROUTE_RENAME_PIPELINE: u32 = 609u32
+pub const ROUTE_CANCEL_RUN: u32 = 610u32
 
 pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/pipelines", ROUTE_CREATE_PIPELINE)?
@@ -53,6 +54,7 @@ pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteCon
     b.add(.Get, "/v1/workspaces/{id}/pipelines", ROUTE_LIST_PIPELINES)?
     b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_LIST_RUNS)?
     b.add(.Get, "/v1/workspaces/{id}/runs/{run}", ROUTE_READ_RUN)?
+    b.add(.Post, "/v1/workspaces/{id}/runs/{run}/cancel", ROUTE_CANCEL_RUN)?
     b.add(.Delete, "/v1/workspaces/{id}/pipelines/{pipeline}", ROUTE_DELETE_PIPELINE)?
     b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}", ROUTE_READ_PIPELINE)?
     b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}", ROUTE_RENAME_PIPELINE)?
@@ -109,6 +111,11 @@ pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.D
             let .Some(run_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
             let run = try { read_pipeline_run(workspace_id, caller.user_id, run_id)? } catch { e => return error_response(e) }
             http.Response.json(200u16, RunStateBody { id: run.id.clone(), pipeline_id: run.pipeline_id.clone(), state: run.state.clone(), failure_reason: run.failure_reason.clone(), rows_copied: run.rows_copied })
+        },
+        ROUTE_CANCEL_RUN => {
+            let .Some(run_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            try { cancel_pipeline_run(workspace_id, caller.user_id, run_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
         },
         ROUTE_RENAME_PIPELINE => {
             let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }

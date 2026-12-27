@@ -1,0 +1,17 @@
+namespace pipelines;
+
+/// Cancels a run that has not started yet and releases the quota it reserved. A run that is
+/// already running or finished is InvalidTransition: stopping work mid-copy is not supported.
+/// A run of another workspace answers NotFound.
+pub fn cancel_pipeline_run(workspace_id: str, actor_id: str, run_id: str) -> () needs { sql.Db, std.sys.Random } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    let found = find_run(run_id.clone()) catch { _ => fail PipelineError.Storage }
+    let .Some(record) = found else { fail PipelineError.NotFound }
+    if record.workspace_id != workspace_id { fail PipelineError.NotFound }
+    advance_pipeline_run(run_id.clone(), RunState.Queued, RunState.Cancelled)?
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "pipeline.run.cancel", target: run_id.clone(), detail: "" }) catch { _ => fail PipelineError.Storage }
+}
