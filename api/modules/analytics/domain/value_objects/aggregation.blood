@@ -1,10 +1,10 @@
 namespace analytics;
 
 @derive(Copy, Eq, Show)
-pub enum Aggregation { Count, Sum, Min, Max }
+pub enum Aggregation { Count, Sum, Min, Max, Avg }
 
 pub fn aggregation_name(a: Aggregation) -> str {
-    match a { Aggregation.Count => "count", Aggregation.Sum => "sum", Aggregation.Min => "min", Aggregation.Max => "max" }
+    match a { Aggregation.Count => "count", Aggregation.Sum => "sum", Aggregation.Min => "min", Aggregation.Max => "max", Aggregation.Avg => "avg" }
 }
 
 pub fn parse_aggregation(text: str) -> Aggregation fails { std.Malformed } {
@@ -13,6 +13,7 @@ pub fn parse_aggregation(text: str) -> Aggregation fails { std.Malformed } {
         "sum" => Aggregation.Sum,
         "min" => Aggregation.Min,
         "max" => Aggregation.Max,
+        "avg" => Aggregation.Avg,
         _ => fail std.Malformed { at: 0 },
     }
 }

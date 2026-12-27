@@ -16,6 +16,8 @@ test "metrics are computed over loaded rows and refuse invalid definitions" {
 
             let count = define_metric(ws, owner, "orders", ds, "count", "", "", "")?
             let total = define_metric(ws, owner, "revenue", ds, "sum", "amount", "", "")?
+            let mean = define_metric(ws, owner, "mean", ds, "avg", "amount", "", "")?
+            assert compute_metric(ws, owner, mean)? == "7.2500"
             let biggest = define_metric(ws, owner, "largest", ds, "max", "amount", "", "")?
             assert compute_metric(ws, owner, count)? == "3"
             assert compute_metric(ws, owner, total)? == "14.50"

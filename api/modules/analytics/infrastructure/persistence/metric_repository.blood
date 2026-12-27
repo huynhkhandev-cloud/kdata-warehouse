@@ -28,6 +28,9 @@ pub fn compute_aggregate(workspace_id: str, dataset_id: str, aggregation: str, c
     if aggregation == "min" {
         return sql"SELECT COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value)".scalar<str>()?
     }
+    if aggregation == "avg" {
+        return sql"SELECT COALESCE(round(avg(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 4)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value)".scalar<str>()?
+    }
     sql"SELECT COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value)".scalar<str>()?
 }
 
@@ -45,6 +48,9 @@ pub fn compute_grouped(workspace_id: str, dataset_id: str, aggregation: str, col
     }
     if aggregation == "min" {
         return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(min(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
+    }
+    if aggregation == "avg" {
+        return sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(round(avg(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric), 4)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
     }
     sql"SELECT COALESCE(cells_json::jsonb -> 'cells' ->> ($group_index::int), '') AS group_key, COALESCE(max(NULLIF(cells_json::jsonb -> 'cells' ->> ($column_index::int), '')::numeric)::text, '') AS value FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id AND ($filter_index::bigint < 0 OR cells_json::jsonb -> 'cells' ->> ($filter_index::int) = $filter_value) GROUP BY 1 ORDER BY 1 LIMIT 100".query_as<GroupedValue>()?
 }
