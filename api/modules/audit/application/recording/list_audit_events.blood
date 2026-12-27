@@ -1,0 +1,8 @@
+namespace audit;
+
+/// Audit reads need a permission audit does not own, so the caller (which knows workspaces)
+/// passes in whether the actor may read; audit never decides who is allowed.
+pub fn list_events_for_reader(workspace_id: str, limit: i64) -> Vec<AuditRecord> needs { sql.Db } fails { AuditError } {
+    let bounded = if limit < 1 { 1 } else if limit > 200 { 200 } else { limit }
+    list_workspace_events(workspace_id, bounded) catch { _ => fail AuditError.Storage }
+}

@@ -1,0 +1,31 @@
+namespace workspaces;
+
+@derive(std.Json)
+pub struct AuditEventView { pub id: str, pub actor_id: str, pub action: str, pub target: str, pub detail: str }
+
+@derive(std.Json)
+pub struct AuditListView { pub events: Vec<AuditEventView> }
+
+/// Route ids 1100-1199 belong to audit.
+pub const ROUTE_LIST_AUDIT_EVENTS: u32 = 1100u32
+
+pub fn register_workspace_audit_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/workspaces/{id}/audit-events", ROUTE_LIST_AUDIT_EVENTS)?
+}
+
+pub fn owns_audit_route(route_id: u32) -> bool { route_id >= 1100u32 && route_id < 1200u32 }
+
+/// Only workspace owners and admins (holders of `ManageMembers`) may read the trail.
+pub fn handle_workspace_audit_request(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return http.Response.error_json(404u16, "workspace_not_found", "audit request failed") }
+    let _ = try { authorize_workspace_action(workspace_id.clone(), caller.user_id, WorkspacePermission.ManageMembers)? } catch {
+        WorkspaceError.Forbidden => return http.Response.error_json(403u16, "forbidden", "audit request failed"),
+        WorkspaceError.NotFound => return http.Response.error_json(404u16, "workspace_not_found", "audit request failed"),
+        _ => return http.Response.error_json(503u16, "storage_unavailable", "audit request failed"),
+    }
+    let rows = try { audit.list_events_for_reader(workspace_id, 100)? } catch { _ => return http.Response.error_json(503u16, "storage_unavailable", "audit request failed") }
+    let events: Vec<AuditEventView> = []
+    for r in rows { events.push(AuditEventView { id: r.id.clone(), actor_id: r.actor_id.clone(), action: r.action.clone(), target: r.target.clone(), detail: r.detail.clone() }) }
+    http.Response.json(200u16, AuditListView { events: events })
+}
