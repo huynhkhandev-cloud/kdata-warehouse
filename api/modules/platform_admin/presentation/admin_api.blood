@@ -10,12 +10,17 @@ pub struct SuspendBody { pub reason: str }
 pub const ROUTE_SET_LIMIT: u32 = 800u32
 pub const ROUTE_SUSPEND: u32 = 801u32
 pub const ROUTE_REACTIVATE: u32 = 802u32
+pub const ROUTE_SET_USER_LIMIT: u32 = 803u32
 
 pub fn register_admin_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Put, "/v1/admin/limits/{key}", ROUTE_SET_LIMIT)?
     b.add(.Post, "/v1/admin/workspaces/{id}/suspend", ROUTE_SUSPEND)?
     b.add(.Post, "/v1/admin/workspaces/{id}/reactivate", ROUTE_REACTIVATE)?
+    b.add(.Put, "/v1/admin/users/{id}/limits/{key}", ROUTE_SET_USER_LIMIT)?
 }
+
+@derive(std.Json)
+pub struct UserLimitBody { pub value: i64, pub reason: str }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 800u32 && route_id < 900u32 }
 
@@ -35,6 +40,12 @@ pub fn handle_admin_request(req: http.Request) -> http.Response needs { sql.Db, 
         ROUTE_SUSPEND => {
             let body = try { req.json<SuspendBody>()? } catch { http.Answered { answer } => return answer }
             try { suspend_workspace(caller.user_id, subject, body.reason)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_SET_USER_LIMIT => {
+            let .Some(limit_key) = req.param(1) else { return error_response(AdminError.NotFound) }
+            let body = try { req.json<UserLimitBody>()? } catch { http.Answered { answer } => return answer }
+            try { set_user_limit_override(caller.user_id, subject, limit_key, body.value, body.reason)? } catch { e => return error_response(e) }
             http.Response.no_content()
         },
         ROUTE_REACTIVATE => {
