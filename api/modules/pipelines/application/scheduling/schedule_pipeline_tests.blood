@@ -18,8 +18,9 @@ test "a due schedule starts one run, moves forward, and cannot double-start a sl
             set_pipeline_schedule(ws.clone(), owner.clone(), pipeline.clone(), 600, true)?
             assert run_count(pipeline.clone())? == 0
             // Not due yet: nothing starts.
-            let early = enqueue_due_runs()
-            assert early == 0
+            // Other schedules in a shared test database may be due, so only this pipeline is checked.
+            let _ = enqueue_due_runs()
+            assert run_count(pipeline.clone())? == 0
 
             let _ = sql"UPDATE pipelines.schedules SET next_run_at = now() - interval '1 minute' WHERE pipeline_id = $pipeline".exec()?
             let slot = sql"SELECT extract(epoch FROM next_run_at)::bigint FROM pipelines.schedules WHERE pipeline_id = $pipeline".scalar<i64>()?

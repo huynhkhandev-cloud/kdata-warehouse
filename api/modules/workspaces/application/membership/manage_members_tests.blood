@@ -62,3 +62,32 @@ test "a suspended workspace answers as absent to members until it is reactivated
         }
     }
 }
+
+test "ownership moves to a member, the old owner becomes admin, and limits and rules hold" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let heir = "heir-${tag}"
+            let stranger = "stranger-${tag}"
+            let ws = create_workspace(owner.clone(), "Mine", "own-${tag}")?
+            add_member(ws.clone(), owner.clone(), heir.clone(), "editor")?
+
+            let by_member = try { transfer_workspace_ownership(ws.clone(), heir.clone(), heir.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert by_member == WorkspaceError.Forbidden
+            let to_self = try { transfer_workspace_ownership(ws.clone(), owner.clone(), owner.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert to_self == WorkspaceError.InvalidRole
+            let to_outsider = try { transfer_workspace_ownership(ws.clone(), owner.clone(), stranger.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert to_outsider == WorkspaceError.NotFound
+
+            transfer_workspace_ownership(ws.clone(), owner.clone(), heir.clone())?
+            assert find_member_role(ws.clone(), heir.clone())? == .Some("owner")
+            assert find_member_role(ws.clone(), owner.clone())? == .Some("admin")
+            assert sql"SELECT owner_id FROM workspaces.workspaces WHERE id = $ws".scalar<str>()? == heir
+            // The former owner can no longer delete or transfer.
+            let old = try { delete_workspace_as(ws.clone(), owner.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert old == WorkspaceError.Forbidden
+        }
+    }
+}

@@ -27,3 +27,9 @@ pub fn delete_member(workspace_id: str, user_id: str) -> bool needs { sql.Db } f
     let changed = sql"DELETE FROM workspaces.members WHERE workspace_id = $workspace_id AND user_id = $user_id AND role <> 'owner'".exec()?
     changed == 1
 }
+
+/// Unconditional role write used only by ownership transfer, inside its transaction.
+pub fn force_member_role(workspace_id: str, user_id: str, role: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE workspaces.members SET role = $role WHERE workspace_id = $workspace_id AND user_id = $user_id".exec()?
+    changed == 1
+}

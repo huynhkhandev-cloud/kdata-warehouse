@@ -23,3 +23,6 @@ pub struct MemberListBody { pub members: Vec<MemberBody> }
 
 @derive(std.Json)
 pub struct RenameBody { pub name: str }
+
+@derive(std.Json)
+pub struct TransferBody { pub user_id: str }

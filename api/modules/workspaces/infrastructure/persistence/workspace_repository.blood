@@ -43,3 +43,7 @@ pub fn rename_workspace(id: str, name: str) -> bool needs { sql.Db } fails { sql
 pub fn workspace_status_is_active(id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM workspaces.workspaces WHERE id = $id AND status = 'active')".scalar<bool>()?
 }
+
+pub fn set_workspace_owner(id: str, owner_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE workspaces.workspaces SET owner_id = $owner_id WHERE id = $id".exec()?
+}

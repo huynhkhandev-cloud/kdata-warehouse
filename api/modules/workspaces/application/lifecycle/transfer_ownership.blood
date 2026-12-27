@@ -1,0 +1,30 @@
+namespace workspaces;
+
+fn transfer_in_transaction(workspace_id: str, from_user: str, to_user: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError, sql.Error } {
+    // The new owner's creation lock serializes this with their other creates and transfers, so
+    // the ownership limit read below cannot be raced.
+    lock_owner_for_creation(to_user.clone())?
+    let limit = commercial.resolve_owned_workspace_limit(to_user.clone()) catch { _ => fail WorkspaceError.Storage }
+    if count_owned_active_workspaces(to_user.clone())? >= limit { fail WorkspaceError.OwnershipLimitReached }
+    if !force_member_role(workspace_id.clone(), to_user.clone(), role_name(WorkspaceRole.Owner))? { fail WorkspaceError.NotFound }
+    if !force_member_role(workspace_id.clone(), from_user.clone(), role_name(WorkspaceRole.Admin))? { fail WorkspaceError.Internal }
+    set_workspace_owner(workspace_id.clone(), to_user.clone())?
+    audit.record_audit_event(audit.AuditEntry { actor_id: from_user.clone(), workspace_id: workspace_id.clone(), action: "workspace.transfer_ownership", target: to_user.clone(), detail: "" }) catch { _ => fail WorkspaceError.Storage }
+}
+
+/// Hands ownership to an existing member. Only the current owner can do it; they become an admin,
+/// so the workspace never has two owners or none. The new owner must have a free ownership slot.
+pub fn transfer_workspace_ownership(workspace_id: str, actor_id: str, new_owner_id: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
+    let _ = authorize_workspace_action(workspace_id.clone(), actor_id.clone(), WorkspacePermission.DeleteWorkspace)?
+    if new_owner_id == actor_id { fail WorkspaceError.InvalidRole }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { transfer_in_transaction(workspace_id.clone(), actor_id.clone(), new_owner_id.clone())? }
+        })?
+    } catch {
+        WorkspaceError.NotFound => fail WorkspaceError.NotFound,
+        WorkspaceError.OwnershipLimitReached => fail WorkspaceError.OwnershipLimitReached,
+        WorkspaceError.Internal => fail WorkspaceError.Internal,
+        _ => fail WorkspaceError.Storage,
+    }
+}
