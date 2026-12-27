@@ -7,6 +7,13 @@ fn advanced(run_id: str, from_state: RunState, to_state: RunState) -> bool needs
     try_advance_pipeline_run(run_id, from_state, to_state)
 }
 
+/// Settles a running run as failed and says why, using a fixed vocabulary.
+fn fail_run(run_id: str, reason: str) -> ExecutionResult needs { sql.Db, std.sys.Random } {
+    let _ = set_run_failure_reason(run_id.clone(), reason) ?? ()
+    let _ = advanced(run_id, RunState.Running, RunState.Failed)
+    ExecutionResult.Failed
+}
+
 fn copy_in_transaction(workspace_id: str, source: str, target: str) -> i64 needs { sql.Db } fails { sql.Error } {
     warehouse.copy_dataset_rows(workspace_id, source, target)?
 }
@@ -33,20 +40,11 @@ pub fn execute_pipeline_run(run_id: str) -> ExecutionResult needs { sql.Db, std.
     if record.state != "queued" { return ExecutionResult.NotRunnable }
     if !advanced(run_id.clone(), RunState.Queued, RunState.Running) { return ExecutionResult.NotRunnable }
     // A suspended or deleted workspace does no unattended work; the run fails and its quota is released.
-    if !workspaces.workspace_is_active(record.workspace_id.clone()) {
-        let _ = advanced(run_id, RunState.Running, RunState.Failed)
-        return ExecutionResult.Failed
-    }
+    if !workspaces.workspace_is_active(record.workspace_id.clone()) { return fail_run(run_id, "workspace_not_active") }
 
     let step = find_copy_step(record.pipeline_id.clone()) ?? .None
-    let .Some(copy) = step else {
-        let _ = advanced(run_id, RunState.Running, RunState.Failed)
-        return ExecutionResult.Failed
-    }
+    let .Some(copy) = step else { return fail_run(run_id, "no_copy_step") }
     let copied = copy_rows_or_minus_one(record.workspace_id.clone(), copy.source_dataset_id.clone(), copy.target_dataset_id.clone())
-    if copied < 0 {
-        let _ = advanced(run_id, RunState.Running, RunState.Failed)
-        return ExecutionResult.Failed
-    }
+    if copied < 0 { return fail_run(run_id, "copy_failed") }
     if advanced(run_id, RunState.Running, RunState.Succeeded) { ExecutionResult.Succeeded } else { ExecutionResult.Failed }
 }

@@ -40,9 +40,14 @@ pub fn list_pipelines(workspace_id: str) -> Vec<PipelineSummary> needs { sql.Db 
 }
 
 @derive(sql.Row)
-pub struct RunSummary { pub id: str, pub state: str, pub created_at: str }
+pub struct RunSummary { pub id: str, pub state: str, pub created_at: str, pub failure_reason: str }
 
 /// Newest first, at most 50.
 pub fn list_runs(workspace_id: str, pipeline_id: str) -> Vec<RunSummary> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY created_at DESC LIMIT 50".query_as<RunSummary>()?
+    sql"SELECT id, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, failure_reason FROM pipelines.runs WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY created_at DESC LIMIT 50".query_as<RunSummary>()?
+}
+
+/// Records a short, fixed-vocabulary reason on a run; it never holds provider or row data.
+pub fn set_run_failure_reason(id: str, reason: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pipelines.runs SET failure_reason = $reason WHERE id = $id".exec()?
 }

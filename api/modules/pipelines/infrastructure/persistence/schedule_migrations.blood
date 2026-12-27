@@ -16,3 +16,12 @@ CREATE INDEX schedules_due_idx ON pipelines.schedules (next_run_at) WHERE enable
 pub fn schedule_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026122731, name: "pipelines_create_schedules", up: MIGRATION_SCHEDULES.clone() }]
 }
+
+const MIGRATION_RUN_FAILURE_REASON: str = r#"
+ALTER TABLE pipelines.runs ADD COLUMN failure_reason text NOT NULL DEFAULT '';
+"#
+
+/// Applied after every earlier set so versions only increase across the registry.
+pub fn run_failure_reason_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122734, name: "pipelines_add_run_failure_reason", up: MIGRATION_RUN_FAILURE_REASON.clone() }]
+}

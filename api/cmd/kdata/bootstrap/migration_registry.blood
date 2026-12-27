@@ -51,5 +51,7 @@ pub fn all_migrations() -> Vec<sql.Migration> {
     for m in move analytics_filter_set { all.push(move m) }
     let analytics_dashboard_set = analytics.analytics_dashboard_migrations()
     for m in move analytics_dashboard_set { all.push(move m) }
+    let run_failure_set = pipelines.run_failure_reason_migrations()
+    for m in move run_failure_set { all.push(move m) }
     all
 }

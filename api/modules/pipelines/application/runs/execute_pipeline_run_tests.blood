@@ -29,8 +29,10 @@ test "a run copies rows into the target dataset, succeeds once, and a stepless r
             let bare = create_pipeline(ws, owner, "bare", "internal")?
             let bare_run = start_pipeline_run(ws, owner, bare, "run-2")?
             assert execute_pipeline_run(bare_run.clone()) == ExecutionResult.Failed
-            let .Some(record) = find_run(bare_run)? else { fail PipelineError.Internal }
+            let .Some(record) = find_run(bare_run.clone())? else { fail PipelineError.Internal }
             assert record.state == "failed"
+            let listed = list_pipeline_runs(ws, owner, bare)?
+            assert listed[0].failure_reason == "no_copy_step"
 
             let mismatched = catalog.define_dataset(ws, owner, "other", "", [catalog.ColumnSpec { name: "only", type_name: "boolean", sensitive: false }])?
             let bad = try { set_copy_step(ws, owner, pipeline.clone(), source.clone(), mismatched)?; PipelineError.Internal } catch { e => e }
