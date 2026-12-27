@@ -154,3 +154,46 @@ pub fn handle_entitlements(req: http.Request) -> http.Response needs { sql.Db } 
     let plan = commercial.workspace_plan_key(workspace_id) ?? ""
     http.Response.json(200u16, EntitlementsBody { plan_key: plan, entitlements: lines })
 }
+
+pub const ROUTE_ENTITLEMENT_CHECK: u32 = 1211u32
+
+@derive(std.Json)
+pub struct EntitlementCheckBody { pub key: str }
+
+@derive(std.Json)
+pub struct EntitlementCheckResult { pub key: str, pub known: bool, pub allowed: bool, pub kind: str, pub limit_value: i64, pub remaining: i64 }
+
+pub fn register_entitlement_check_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/entitlements/check", ROUTE_ENTITLEMENT_CHECK)?
+}
+
+/// Whether the workspace's plan grants one dimension, without consuming anything. A switch or
+/// limit is allowed when enabled. A bucket is allowed when enabled and its current period still
+/// has something left, and `remaining` says how much (-1 when not a bucket). An unknown key is
+/// `known: false, allowed: false`. Any member may ask; others get 404.
+pub fn handle_entitlement_check(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return billing_not_found() }
+    let role = workspaces.find_member_role_any_status(workspace_id.clone(), caller.user_id.clone()) ?? .None
+    let .Some(_) = role else { return billing_not_found() }
+    let body = try { req.json<EntitlementCheckBody>()? } catch { http.Answered { answer } => return answer }
+    let rows = try { commercial.read_workspace_entitlements(workspace_id.clone())? } catch {
+        commercial.CommercialError.FreePlanMissing => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+        commercial.CommercialError.Storage => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+        commercial.CommercialError.Internal => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
+    }
+    for r in rows {
+        if r.dimension_key == body.key {
+            let remaining: i64 = -1
+            let allowed = r.enabled
+            if r.kind == "bucket" {
+                let buckets = quotas.list_current_buckets(workspace_id.clone()) ?? []
+                remaining = 0
+                for b in buckets { if b.dimension_key == body.key { remaining = b.allowance - b.consumed - b.reserved } }
+                allowed = r.enabled && remaining > 0
+            }
+            return http.Response.json(200u16, EntitlementCheckResult { key: body.key.clone(), known: true, allowed: allowed, kind: r.kind.clone(), limit_value: r.limit_value, remaining: remaining })
+        }
+    }
+    http.Response.json(200u16, EntitlementCheckResult { key: body.key.clone(), known: false, allowed: false, kind: "", limit_value: -1, remaining: -1 })
+}
