@@ -64,6 +64,14 @@ test "imports refuse private endpoints, non-http sources and outsiders" {
             assert blocked == DataSourceError.InvalidEndpoint
             let wrong_kind = try { let _ = request_import(ws.clone(), owner.clone(), csv, ds.clone(), "p2")?; DataSourceError.Internal } catch { e => e }
             assert wrong_kind == DataSourceError.InvalidKind
+            let live = register_data_source(key, ws.clone(), owner.clone(), "to-disable", "http_json", "https://data.example.com/x", "")?
+            disable_data_source(ws.clone(), owner.clone(), live.clone())?
+            let off = try { let _ = request_import(ws.clone(), owner.clone(), live.clone(), ds.clone(), "p4")?; DataSourceError.Internal } catch { e => e }
+            assert off == DataSourceError.InvalidKind
+            let again = try { disable_data_source(ws.clone(), owner.clone(), live)?; DataSourceError.Internal } catch { e => e }
+            assert again == DataSourceError.NotFound
+            let stranger = try { disable_data_source(ws.clone(), "nobody", "x")?; DataSourceError.Internal } catch { e => e }
+            assert stranger == DataSourceError.NotFound
             let outsider = try { let _ = request_import(ws.clone(), "nobody", "x", ds.clone(), "p3")?; DataSourceError.Internal } catch { e => e }
             assert outsider == DataSourceError.NotFound
         }

@@ -1,0 +1,10 @@
+namespace data_sources;
+
+/// Switches a source off so no new import can be requested from it. Imports already queued fail
+/// permanently when the worker reaches them, since it re-checks the source. The sealed credential
+/// and the history stay. Disabling an already disabled source reads as not found.
+pub fn disable_data_source(workspace_id: str, actor_id: str, source_id: str) -> () needs { sql.Db } fails { DataSourceError } {
+    authorize_edit(workspace_id.clone(), actor_id)?
+    let done = disable_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+    if !done { fail DataSourceError.NotFound }
+}

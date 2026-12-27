@@ -23,12 +23,14 @@ pub const ROUTE_REGISTER_SOURCE: u32 = 500u32
 pub const ROUTE_LIST_SOURCES: u32 = 501u32
 pub const ROUTE_REQUEST_IMPORT: u32 = 502u32
 pub const ROUTE_READ_IMPORT: u32 = 503u32
+pub const ROUTE_DISABLE_SOURCE: u32 = 504u32
 
 pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/data-sources", ROUTE_REGISTER_SOURCE)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources", ROUTE_LIST_SOURCES)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_REQUEST_IMPORT)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports/{import}", ROUTE_READ_IMPORT)?
+    b.add(.Delete, "/v1/workspaces/{id}/data-sources/{source}", ROUTE_DISABLE_SOURCE)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 500u32 && route_id < 600u32 }
@@ -58,6 +60,11 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
             let body = try { req.json<ImportRequestBody>()? } catch { http.Answered { answer } => return answer }
             let id = try { request_import(workspace_id, caller.user_id, source_id, body.dataset_id, key)? } catch { e => return error_response(e) }
             http.Response.json(202u16, SourceCreatedBody { id: id })
+        },
+        ROUTE_DISABLE_SOURCE => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            try { disable_data_source(workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
         },
         ROUTE_READ_IMPORT => {
             let .Some(import_id) = req.param(2) else { return error_response(DataSourceError.NotFound) }

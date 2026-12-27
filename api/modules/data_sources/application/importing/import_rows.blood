@@ -93,6 +93,7 @@ pub fn run_import(master_key: [u8], import_id: str) -> outbox.JobOutcome needs {
     try {
         let source_found = find_source(record.workspace_id.clone(), record.source_id.clone()) catch { _ => fail DataSourceError.Storage }
         let .Some(source) = source_found else { fail DataSourceError.NotFound }
+        if source.status != "active" { fail DataSourceError.InvalidKind }
         let rows = fetch_rows(master_key, record.workspace_id.clone(), source)?
         let loaded = warehouse.load_rows(record.workspace_id.clone(), record.actor_id.clone(), record.dataset_id.clone(), rows) catch { _ => fail DataSourceError.BadPayload }
         finish_import(record.id.clone(), loaded.to_i64()) catch { _ => fail DataSourceError.Storage }
