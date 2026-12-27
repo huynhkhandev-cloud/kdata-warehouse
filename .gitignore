@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+.DS_Store
+.vite/
+*.tsbuildinfo
+# Blood build output and local cache
+api/.blood/
+api/target/
+data/

@@ -1,0 +1,41 @@
+{
+  "name": "kdata-warehouse",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Multi-tenant SaaS data warehouse: Blood API, customer workspace and platform console",
+  "workspaces": [
+    "app",
+    "platform"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "prepare": "husky",
+    "format": "prettier --write \"**/*.{ts,tsx,json,css,md,yml}\" --ignore-path .prettierignore",
+    "format:check": "prettier --check \"**/*.{ts,tsx,json,css,md,yml}\" --ignore-path .prettierignore",
+    "lint": "npm run lint:api && npm run lint:web",
+    "lint:api": "node scripts/run-blood.mjs lint",
+    "lint:web": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck:api && npm run typecheck:web",
+    "typecheck:api": "node scripts/run-blood.mjs check",
+    "typecheck:web": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test:unit",
+    "test:unit": "node scripts/run-blood.mjs test && npm run test:unit --workspaces --if-present",
+    "test:integration": "node scripts/run-integration-tests.mjs",
+    "build": "npm run build --workspaces --if-present && node scripts/run-blood.mjs check",
+    "docs:check": "node scripts/check-docs-links.mjs",
+    "secrets:check": "node scripts/check-no-secrets.mjs",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run docs:check && npm run secrets:check"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,json,css,md,yml}": "prettier --check"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^20.0.0",
+    "@commitlint/config-conventional": "^20.0.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.0.0",
+    "prettier": "^3.6.0"
+  }
+}
