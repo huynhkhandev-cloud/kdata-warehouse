@@ -1,7 +1,7 @@
 namespace kdata;
 
 /// Modules are appended in ascending version-range order, because `sql.migrate` requires
-/// ascending versions: identity 100-199, workspaces 200-299, quotas 300-399, and so on.
+/// ascending versions: identity 100-199, workspaces 200-299, quotas 300-399, commercial 400-499, and so on.
 /// Adding a module means adding its function here.
 pub fn all_migrations() -> Vec<sql.Migration> {
     let all: Vec<sql.Migration> = []
@@ -9,5 +9,7 @@ pub fn all_migrations() -> Vec<sql.Migration> {
     for m in move identity_set { all.push(move m) }
     let quota_set = quotas.quota_migrations()
     for m in move quota_set { all.push(move m) }
+    let commercial_set = commercial.commercial_migrations()
+    for m in move commercial_set { all.push(move m) }
     all
 }

@@ -1,0 +1,13 @@
+namespace commercial;
+
+pub const OWNED_WORKSPACES_LIMIT_KEY: str = "user.workspaces.owned.max"
+
+/// The effective owned-workspace limit: a per-user override wins over the platform value.
+/// Both live in the database, so changing the limit needs no deployment.
+pub fn resolve_owned_workspace_limit(user_id: str) -> i64 needs { sql.Db } fails { CommercialError } {
+    let override_value = find_user_limit_override(user_id, OWNED_WORKSPACES_LIMIT_KEY) catch { _ => fail CommercialError.Storage }
+    if override_value is .Some(v) { return v }
+    let platform = find_platform_limit(OWNED_WORKSPACES_LIMIT_KEY) catch { _ => fail CommercialError.Storage }
+    let .Some(v) = platform else { fail CommercialError.Internal }
+    v
+}

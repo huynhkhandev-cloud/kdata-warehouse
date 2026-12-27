@@ -1,0 +1,20 @@
+namespace commercial;
+
+/// The plan every new workspace starts on.
+pub const FREE_PLAN_KEY: str = "free"
+
+/// Gives a workspace its Free subscription and one bucket per metered dimension of the plan.
+/// Idempotent: running it again changes nothing, so a repair job can call it for any
+/// workspace that lost its commercial context. Run it inside the workspace-creation
+/// transaction so creation and provisioning succeed or fail together.
+pub fn provision_free_subscription(workspace_id: str) -> () needs { sql.Db, std.sys.Random } fails { CommercialError } {
+    let version = find_latest_published_version(FREE_PLAN_KEY) catch { _ => fail CommercialError.Storage }
+    let .Some(plan_version) = version else { fail CommercialError.FreePlanMissing }
+    let subscription_id = kernel.new_identifier() catch { _ => fail CommercialError.Internal }
+    let _ = insert_subscription(subscription_id, workspace_id, plan_version.id) catch { _ => fail CommercialError.Storage }
+    let buckets = list_enabled_buckets(plan_version.id) catch { _ => fail CommercialError.Storage }
+    for b in buckets {
+        let bucket_id = kernel.new_identifier() catch { _ => fail CommercialError.Internal }
+        quotas.create_bucket(bucket_id, workspace_id, b.dimension_key, b.limit_value, b.period_seconds) catch { _ => fail CommercialError.Storage }
+    }
+}

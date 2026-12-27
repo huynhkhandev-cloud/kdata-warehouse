@@ -8,10 +8,10 @@ pub struct BucketRecord {
     pub reserved: i64,
 }
 
-/// Creates the bucket for one workspace, dimension and period. Re-creating the same period
-/// is a no-op so provisioning can be retried safely.
+/// Creates the bucket for one workspace and dimension unless a current one already exists,
+/// so provisioning can be retried safely. Runs in the caller's transaction.
 pub fn create_bucket(id: str, workspace_id: str, dimension_key: str, allowance: i64, period_seconds: i64) -> () needs { sql.Db } fails { sql.Error } {
-    let _ = sql"INSERT INTO quotas.resource_buckets (id, workspace_id, dimension_key, allowance, period_start, period_end) VALUES ($id, $workspace_id, $dimension_key, $allowance, now(), now() + ($period_seconds * interval '1 second')) ON CONFLICT DO NOTHING".exec()?
+    let _ = sql"INSERT INTO quotas.resource_buckets (id, workspace_id, dimension_key, allowance, period_start, period_end) SELECT $id, $workspace_id, $dimension_key, $allowance, now(), now() + ($period_seconds * interval '1 second') WHERE NOT EXISTS (SELECT 1 FROM quotas.resource_buckets WHERE workspace_id = $workspace_id AND dimension_key = $dimension_key AND period_end > now())".exec()?
 }
 
 /// The bucket whose period currently covers now, if any.

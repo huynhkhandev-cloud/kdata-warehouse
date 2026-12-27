@@ -1,0 +1,35 @@
+namespace commercial;
+
+// Integration tests: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "free provisioning creates a subscription and one bucket per metered dimension, and is idempotent" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let workspace = "ws-${kernel.new_identifier()?}"
+            provision_free_subscription(workspace)?
+            provision_free_subscription(workspace)?
+            let sub = find_subscription_by_workspace(workspace)?
+            let .Some(found) = sub else { fail CommercialError.Internal }
+            assert found.plan_key == "free"
+            assert found.state == "active"
+            let email = quotas.find_current_bucket(workspace, "email.send:monthly_accepted")?
+            let .Some(bucket) = email else { fail CommercialError.Internal }
+            assert bucket.allowance == 100
+            let buckets = sql"SELECT count(*) FROM quotas.resource_buckets WHERE workspace_id = $workspace".scalar<i64>()?
+            assert buckets == 3
+        }
+    }
+}
+
+test "the owned workspace limit defaults to three and a user override wins" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let user = "user-${kernel.new_identifier()?}"
+            assert resolve_owned_workspace_limit(user)? == 3
+            let _ = sql"INSERT INTO commercial.user_limit_overrides (user_id, limit_key, value, reason) VALUES ($user, 'user.workspaces.owned.max', 10, 'test override')".exec()?
+            assert resolve_owned_workspace_limit(user)? == 10
+        }
+    }
+}

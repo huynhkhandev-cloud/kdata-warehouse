@@ -1,0 +1,9 @@
+namespace commercial;
+
+pub fn find_platform_limit(limit_key: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM commercial.platform_limits WHERE limit_key = $limit_key".scalar_opt<i64>()?
+}
+
+pub fn find_user_limit_override(user_id: str, limit_key: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM commercial.user_limit_overrides WHERE user_id = $user_id AND limit_key = $limit_key".scalar_opt<i64>()?
+}

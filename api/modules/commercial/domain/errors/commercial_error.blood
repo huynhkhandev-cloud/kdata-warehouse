@@ -1,0 +1,4 @@
+namespace commercial;
+
+@derive(Copy, Eq, Show)
+pub enum CommercialError { FreePlanMissing, Storage, Internal }

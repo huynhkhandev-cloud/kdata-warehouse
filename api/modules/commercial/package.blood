@@ -1,0 +1,6 @@
+/// Plans, plan versions, subscriptions, Free-plan provisioning and configurable platform limits.
+Package {
+    name: "commercial"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }, Dep { name: "kernel", source: .Path { path: "../kernel" } }, Dep { name: "quotas", source: .Path { path: "../quotas" }, caps: [.Clock, .Random] }]
+    test_deps: [Dep { name: "testing_support", source: .Path { path: "../testing_support" }, caps: [.Clock, .Fs, .Net, .Random] }, Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
+}

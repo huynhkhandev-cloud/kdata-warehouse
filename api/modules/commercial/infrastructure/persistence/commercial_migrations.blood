@@ -1,0 +1,78 @@
+namespace commercial;
+
+const MIGRATION_PLANS: str = r#"
+CREATE SCHEMA IF NOT EXISTS commercial;
+CREATE TABLE commercial.plans (
+    id        text PRIMARY KEY,
+    plan_key  text NOT NULL UNIQUE,
+    name      text NOT NULL
+);
+CREATE TABLE commercial.plan_versions (
+    id             text PRIMARY KEY,
+    plan_id        text NOT NULL REFERENCES commercial.plans (id),
+    version_number integer NOT NULL CHECK (version_number > 0),
+    status         text NOT NULL CHECK (status IN ('draft', 'published', 'deprecated', 'retired')),
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (plan_id, version_number)
+);
+CREATE TABLE commercial.plan_dimensions (
+    plan_version_id text NOT NULL REFERENCES commercial.plan_versions (id),
+    dimension_key   text NOT NULL,
+    kind            text NOT NULL CHECK (kind IN ('switch', 'limit', 'bucket')),
+    enabled         boolean NOT NULL DEFAULT true,
+    limit_value     bigint CHECK (limit_value >= 0),
+    period_seconds  bigint CHECK (period_seconds > 0),
+    PRIMARY KEY (plan_version_id, dimension_key),
+    CONSTRAINT bucket_has_allowance CHECK (kind <> 'bucket' OR (limit_value IS NOT NULL AND period_seconds IS NOT NULL))
+);
+"#
+
+const MIGRATION_SUBSCRIPTIONS: str = r#"
+CREATE TABLE commercial.subscriptions (
+    id               text PRIMARY KEY,
+    workspace_id     text NOT NULL,
+    plan_version_id  text NOT NULL REFERENCES commercial.plan_versions (id),
+    state            text NOT NULL CHECK (state IN ('active', 'past_due', 'suspended', 'cancel_scheduled', 'expired')),
+    started_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX subscriptions_workspace_key ON commercial.subscriptions (workspace_id);
+"#
+
+const MIGRATION_LIMITS: str = r#"
+CREATE TABLE commercial.platform_limits (
+    limit_key  text PRIMARY KEY,
+    value      bigint NOT NULL CHECK (value >= 0)
+);
+CREATE TABLE commercial.user_limit_overrides (
+    user_id    text NOT NULL,
+    limit_key  text NOT NULL REFERENCES commercial.platform_limits (limit_key),
+    value      bigint NOT NULL CHECK (value >= 0),
+    reason     text NOT NULL,
+    PRIMARY KEY (user_id, limit_key)
+);
+INSERT INTO commercial.platform_limits (limit_key, value) VALUES ('user.workspaces.owned.max', 3);
+"#
+
+// Seed data for the Free plan. The numbers are configuration, editable through the
+// platform console and versioned by creating a new plan version; they are illustrative
+// defaults until product decisions fix the plan matrix.
+const MIGRATION_FREE_PLAN: str = r#"
+INSERT INTO commercial.plans (id, plan_key, name) VALUES ('plan-free', 'free', 'Free');
+INSERT INTO commercial.plan_versions (id, plan_id, version_number, status) VALUES ('plan-free-v1', 'plan-free', 1, 'published');
+INSERT INTO commercial.plan_dimensions (plan_version_id, dimension_key, kind, enabled, limit_value, period_seconds) VALUES
+    ('plan-free-v1', 'email.send:monthly_accepted', 'bucket', true, 100, 2592000),
+    ('plan-free-v1', 'ai.tokens:monthly', 'bucket', true, 20000, 2592000),
+    ('plan-free-v1', 'pipelines.runs:monthly', 'bucket', true, 100, 2592000),
+    ('plan-free-v1', 'email.custom_provider', 'switch', false, NULL, NULL),
+    ('plan-free-v1', 'ai.email_templates', 'switch', true, NULL, NULL);
+"#
+
+/// Migration versions 400-499 belong to the commercial module.
+pub fn commercial_migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 400, name: "commercial_create_plans", up: MIGRATION_PLANS.clone() },
+        sql.Migration { version: 401, name: "commercial_create_subscriptions", up: MIGRATION_SUBSCRIPTIONS.clone() },
+        sql.Migration { version: 402, name: "commercial_create_limits", up: MIGRATION_LIMITS.clone() },
+        sql.Migration { version: 403, name: "commercial_seed_free_plan", up: MIGRATION_FREE_PLAN.clone() },
+    ]
+}

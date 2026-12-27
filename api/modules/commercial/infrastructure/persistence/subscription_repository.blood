@@ -1,0 +1,15 @@
+namespace commercial;
+
+/// Creates the workspace's subscription; a second call for the same workspace is a no-op.
+/// Returns whether this call created it.
+pub fn insert_subscription(id: str, workspace_id: str, plan_version_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"INSERT INTO commercial.subscriptions (id, workspace_id, plan_version_id, state) VALUES ($id, $workspace_id, $plan_version_id, 'active') ON CONFLICT (workspace_id) DO NOTHING".exec()?
+    changed == 1
+}
+
+@derive(sql.Row)
+pub struct SubscriptionRecord { pub id: str, pub plan_version_id: str, pub state: str, pub plan_key: str }
+
+pub fn find_subscription_by_workspace(workspace_id: str) -> Option<SubscriptionRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.id AS id, s.plan_version_id AS plan_version_id, s.state AS state, p.plan_key AS plan_key FROM commercial.subscriptions s JOIN commercial.plan_versions v ON v.id = s.plan_version_id JOIN commercial.plans p ON p.id = v.plan_id WHERE s.workspace_id = $workspace_id".query_opt<SubscriptionRecord>()?
+}

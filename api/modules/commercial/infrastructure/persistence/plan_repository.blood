@@ -1,0 +1,20 @@
+namespace commercial;
+
+@derive(sql.Row)
+pub struct PlanVersionRecord { pub id: str }
+
+@derive(sql.Row)
+pub struct BucketDimensionRecord {
+    pub dimension_key: str,
+    pub limit_value: i64,
+    pub period_seconds: i64,
+}
+
+/// The newest published version of a plan, by plan key.
+pub fn find_latest_published_version(plan_key: str) -> Option<PlanVersionRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT v.id AS id FROM commercial.plan_versions v JOIN commercial.plans p ON p.id = v.plan_id WHERE p.plan_key = $plan_key AND v.status = 'published' ORDER BY v.version_number DESC LIMIT 1".query_opt<PlanVersionRecord>()?
+}
+
+pub fn list_enabled_buckets(plan_version_id: str) -> Vec<BucketDimensionRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT dimension_key, limit_value, period_seconds FROM commercial.plan_dimensions WHERE plan_version_id = $plan_version_id AND kind = 'bucket' AND enabled ORDER BY dimension_key".query_as<BucketDimensionRecord>()?
+}
