@@ -11,3 +11,12 @@ pub struct WorkspaceListBody { pub workspaces: Vec<WorkspaceBody> }
 
 @derive(std.Json)
 pub struct AddMemberBody { pub user_id: str, pub role: str }
+
+@derive(std.Json)
+pub struct ChangeRoleBody { pub role: str }
+
+@derive(std.Json)
+pub struct MemberBody { pub user_id: str, pub role: str }
+
+@derive(std.Json)
+pub struct MemberListBody { pub members: Vec<MemberBody> }

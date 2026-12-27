@@ -1,0 +1,33 @@
+namespace workspaces;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+test "roles change, members leave, and the owner can never be demoted or removed" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let editor = "editor-${tag}"
+            let ws = create_workspace(owner.clone(), "Team", "team-${tag}")?
+            add_member(ws.clone(), owner.clone(), editor.clone(), "editor")?
+            assert list_workspace_members(ws.clone(), editor.clone())?.len() == 2
+
+            let blocked = try { change_member_role(ws.clone(), editor.clone(), editor.clone(), "admin")?; WorkspaceError.Internal } catch { e => e }
+            assert blocked == WorkspaceError.Forbidden
+            change_member_role(ws.clone(), owner.clone(), editor.clone(), "admin")?
+            assert find_member_role(ws.clone(), editor.clone())? == .Some("admin")
+
+            let to_owner = try { change_member_role(ws.clone(), owner.clone(), editor.clone(), "owner")?; WorkspaceError.Internal } catch { e => e }
+            assert to_owner == WorkspaceError.InvalidRole
+            let demote = try { change_member_role(ws.clone(), owner.clone(), owner.clone(), "viewer")?; WorkspaceError.Internal } catch { e => e }
+            assert demote == WorkspaceError.NotFound
+            let remove_owner = try { remove_member(ws.clone(), editor.clone(), owner.clone())?; WorkspaceError.Internal } catch { e => e }
+            assert remove_owner == WorkspaceError.NotFound
+            assert find_member_role(ws.clone(), owner.clone())? == .Some("owner")
+
+            remove_member(ws.clone(), editor.clone(), editor.clone())?
+            assert find_member_role(ws.clone(), editor.clone())? == .None
+        }
+    }
+}

@@ -1,0 +1,30 @@
+namespace workspaces;
+
+pub fn list_workspace_members(workspace_id: str, actor_id: str) -> Vec<MemberRecord> needs { sql.Db } fails { WorkspaceError } {
+    let _ = authorize_workspace_action(workspace_id.clone(), actor_id, WorkspacePermission.ViewWorkspace)?
+    list_members(workspace_id) catch { _ => fail WorkspaceError.Storage }
+}
+
+/// Changes a member's role. The owner's role is fixed and nobody can be promoted to owner here,
+/// so a workspace always has exactly one owner.
+pub fn change_member_role(workspace_id: str, actor_id: str, user_id: str, role_text: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
+    let _ = authorize_workspace_action(workspace_id.clone(), actor_id.clone(), WorkspacePermission.ManageMembers)?
+    let role = parse_role(role_text) catch { _ => fail WorkspaceError.InvalidRole }
+    if role == WorkspaceRole.Owner { fail WorkspaceError.InvalidRole }
+    let changed = update_member_role(workspace_id.clone(), user_id.clone(), role_name(role)) catch { _ => fail WorkspaceError.Storage }
+    if !changed { fail WorkspaceError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "member.role", target: user_id.clone(), detail: role_name(role) }) catch { _ => fail WorkspaceError.Storage }
+}
+
+/// Removes a member. Managers can remove anyone but the owner; any member can remove themselves
+/// (leave). The owner can never be removed, so the workspace is never left without one.
+pub fn remove_member(workspace_id: str, actor_id: str, user_id: str) -> () needs { sql.Db, std.sys.Random } fails { WorkspaceError } {
+    if actor_id == user_id {
+        let _ = authorize_workspace_action(workspace_id.clone(), actor_id.clone(), WorkspacePermission.ViewWorkspace)?
+    } else {
+        let _ = authorize_workspace_action(workspace_id.clone(), actor_id.clone(), WorkspacePermission.ManageMembers)?
+    }
+    let removed = delete_member(workspace_id.clone(), user_id.clone()) catch { _ => fail WorkspaceError.Storage }
+    if !removed { fail WorkspaceError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "member.remove", target: user_id.clone(), detail: "" }) catch { _ => fail WorkspaceError.Storage }
+}

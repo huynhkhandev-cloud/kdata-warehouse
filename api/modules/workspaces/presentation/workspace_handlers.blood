@@ -27,12 +27,41 @@ fn add_member_handler(req: http.Request) -> http.Response needs { sql.Db, std.sy
     http.Response.no_content()
 }
 
+fn list_members_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    let rows = try { list_workspace_members(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+    let items: Vec<MemberBody> = []
+    for r in rows { items.push(MemberBody { user_id: r.user_id.clone(), role: r.role.clone() }) }
+    http.Response.json(200u16, MemberListBody { members: items })
+}
+
+fn change_role_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let body = try { req.json<ChangeRoleBody>()? } catch { http.Answered { answer } => return answer }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    let .Some(user_id) = req.param(1) else { return error_response(WorkspaceError.NotFound) }
+    try { change_member_role(workspace_id, caller.user_id, user_id, body.role)? } catch { e => return error_response(e) }
+    http.Response.no_content()
+}
+
+fn remove_member_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    let .Some(user_id) = req.param(1) else { return error_response(WorkspaceError.NotFound) }
+    try { remove_member(workspace_id, caller.user_id, user_id)? } catch { e => return error_response(e) }
+    http.Response.no_content()
+}
+
 /// Dispatches a workspaces route. Handlers stay thin: authenticate, parse, one use case, map result.
 pub fn handle_workspace_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
     match req.route_id() {
         ROUTE_CREATE_WORKSPACE => create_handler(req),
         ROUTE_LIST_WORKSPACES => list_handler(req),
         ROUTE_ADD_MEMBER => add_member_handler(req),
+        ROUTE_LIST_MEMBERS => list_members_handler(req),
+        ROUTE_CHANGE_ROLE => change_role_handler(req),
+        ROUTE_REMOVE_MEMBER => remove_member_handler(req),
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
 }

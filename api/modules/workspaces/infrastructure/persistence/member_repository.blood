@@ -14,3 +14,13 @@ pub fn find_member_role(workspace_id: str, user_id: str) -> Option<str> needs { 
 pub fn list_members(workspace_id: str) -> Vec<MemberRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT user_id, role FROM workspaces.members WHERE workspace_id = $workspace_id ORDER BY joined_at".query_as<MemberRecord>()?
 }
+
+pub fn update_member_role(workspace_id: str, user_id: str, role: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE workspaces.members SET role = $role WHERE workspace_id = $workspace_id AND user_id = $user_id AND role <> 'owner'".exec()?
+    changed == 1
+}
+
+pub fn delete_member(workspace_id: str, user_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"DELETE FROM workspaces.members WHERE workspace_id = $workspace_id AND user_id = $user_id AND role <> 'owner'".exec()?
+    changed == 1
+}
