@@ -107,3 +107,26 @@ test "a csv source is fetched, its header skipped, and a broken file loads nothi
         }
     }
 }
+
+test "an import queued before its source was disabled fails permanently without fetching" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Off", "off-${tag}")?
+            let key = [7u8; 32]
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }]
+            let ds = catalog.define_dataset(ws.clone(), owner.clone(), "d", "", cols)?
+            let src = register_data_source(key, ws.clone(), owner.clone(), "feed", "http_json", "https://data.example.com/rows", "")?
+            let id = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "q1")?
+            disable_data_source(ws.clone(), owner.clone(), src)?
+            // No stub route is registered, so any fetch attempt would fail differently from a refusal.
+            provide { http.Client.Stub(.empty()) } {
+                assert run_import(key, id.clone()) == outbox.JobOutcome.PermanentFailure
+            }
+            assert read_import(ws.clone(), owner.clone(), id)?.state == "failed"
+        }
+    }
+}
+
