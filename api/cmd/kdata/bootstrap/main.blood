@@ -28,6 +28,20 @@ fn run_grant_operator(config: RuntimeConfig, user_id: str) -> u8 needs { std.sys
     }
 }
 
+fn run_work_once(config: RuntimeConfig) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots } {
+    try {
+        let pg_config = pg.Config.from_url(config.database_url)?
+        provide { sql.pg.Open(sql.pg.PoolConfig.from_pg(pg_config)) } {
+            let n = process_pipeline_jobs()
+            std.sys.Stdio.eprintln("pipeline jobs processed: ${n}")
+        }
+        0u8
+    } catch {
+        pg.Error.Config => { std.sys.Stdio.eprintln("invalid database url"); 1u8 },
+        _ => { std.sys.Stdio.eprintln("worker failed"); 1u8 },
+    }
+}
+
 fn run_server(config: RuntimeConfig) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots } {
     try {
         let pg_config = pg.Config.from_url(config.database_url)?
@@ -52,12 +66,13 @@ pub fn main() -> u8 {
         }
         let args = std.os.args()
         if args.len() > 0 && args[0] == "migrate" { return run_migrations(config) }
+        if args.len() > 0 && args[0] == "work-once" { return run_work_once(config) }
         if args.len() > 1 && args[0] == "grant-operator" { return run_grant_operator(config, args[1].clone()) }
         if args.len() > 0 && args[0] == "serve" {
             try { require_master_key(config)? } catch { ConfigFault.InvalidMasterKey => { std.sys.Stdio.eprintln("${MASTER_KEY_ENV} must be 64 hex characters"); return 2u8 }, _ => { std.sys.Stdio.eprintln("invalid configuration"); return 2u8 } }
             return run_server(config)
         }
-        std.sys.Stdio.eprintln("usage: kdata migrate | kdata serve | kdata grant-operator <user_id>")
+        std.sys.Stdio.eprintln("usage: kdata migrate | kdata serve | kdata work-once | kdata grant-operator <user_id>")
         2u8
     }
 }

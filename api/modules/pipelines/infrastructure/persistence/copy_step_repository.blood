@@ -1,0 +1,12 @@
+namespace pipelines;
+
+@derive(sql.Row)
+pub struct CopyStepRecord { pub source_dataset_id: str, pub target_dataset_id: str }
+
+pub fn upsert_copy_step(pipeline_id: str, source_dataset_id: str, target_dataset_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO pipelines.copy_steps (pipeline_id, source_dataset_id, target_dataset_id) VALUES ($pipeline_id, $source_dataset_id, $target_dataset_id) ON CONFLICT (pipeline_id) DO UPDATE SET source_dataset_id = EXCLUDED.source_dataset_id, target_dataset_id = EXCLUDED.target_dataset_id".exec()?
+}
+
+pub fn find_copy_step(pipeline_id: str) -> Option<CopyStepRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT source_dataset_id, target_dataset_id FROM pipelines.copy_steps WHERE pipeline_id = $pipeline_id".query_opt<CopyStepRecord>()?
+}

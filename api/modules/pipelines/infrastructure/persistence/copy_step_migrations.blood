@@ -1,0 +1,14 @@
+namespace pipelines;
+
+const MIGRATION_COPY_STEPS: str = r#"
+CREATE TABLE pipelines.copy_steps (
+    pipeline_id        text PRIMARY KEY REFERENCES pipelines.pipelines (id),
+    source_dataset_id  text NOT NULL,
+    target_dataset_id  text NOT NULL,
+    CONSTRAINT copy_step_distinct CHECK (source_dataset_id <> target_dataset_id)
+);
+"#
+
+pub fn copy_step_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122724, name: "pipelines_create_copy_steps", up: MIGRATION_COPY_STEPS.clone() }]
+}

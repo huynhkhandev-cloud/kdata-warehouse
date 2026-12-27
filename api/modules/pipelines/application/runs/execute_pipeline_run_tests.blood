@@ -1,0 +1,40 @@
+namespace pipelines;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+fn two_cols() -> Vec<catalog.ColumnSpec> {
+    [catalog.ColumnSpec { name: "id", type_name: "integer", sensitive: false }, catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }]
+}
+
+test "a run copies rows into the target dataset, succeeds once, and a stepless run fails and refunds quota" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Exec", "exec-${tag}")?
+            let source = catalog.define_dataset(ws, owner, "src", "", two_cols())?
+            let target = catalog.define_dataset(ws, owner, "dst", "", two_cols())?
+            let rows: Vec<warehouse.RowInput> = [warehouse.RowInput { cells: ["1", "Ada"] }, warehouse.RowInput { cells: ["2", "Grace"] }]
+            let _ = warehouse.load_rows(ws, owner, source, rows)?
+
+            let pipeline = create_pipeline(ws, owner, "copy", "internal")?
+            set_copy_step(ws, owner, pipeline, source, target)?
+            let run = start_pipeline_run(ws, owner, pipeline, "run-1")?
+            assert execute_pipeline_run(run.clone()) == ExecutionResult.Succeeded
+            assert warehouse.count_rows(ws, target)? == 2
+            assert execute_pipeline_run(run.clone()) == ExecutionResult.NotRunnable
+            assert warehouse.count_rows(ws, target)? == 2
+
+            let bare = create_pipeline(ws, owner, "bare", "internal")?
+            let bare_run = start_pipeline_run(ws, owner, bare, "run-2")?
+            assert execute_pipeline_run(bare_run.clone()) == ExecutionResult.Failed
+            let .Some(record) = find_run(bare_run)? else { fail PipelineError.Internal }
+            assert record.state == "failed"
+
+            let mismatched = catalog.define_dataset(ws, owner, "other", "", [catalog.ColumnSpec { name: "only", type_name: "boolean", sensitive: false }])?
+            let bad = try { set_copy_step(ws, owner, pipeline.clone(), source.clone(), mismatched)?; PipelineError.Internal } catch { e => e }
+            assert bad == PipelineError.InvalidName
+        }
+    }
+}

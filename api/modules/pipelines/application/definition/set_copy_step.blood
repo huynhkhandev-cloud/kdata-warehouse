@@ -1,0 +1,21 @@
+namespace pipelines;
+
+/// Gives a pipeline its single step: copy all rows of one dataset into another. The two datasets
+/// must exist in the workspace and have the same column types in the same order, so the copy can
+/// never produce rows the target schema would reject.
+pub fn set_copy_step(workspace_id: str, actor_id: str, pipeline_id: str, source_dataset_id: str, target_dataset_id: str) -> () needs { sql.Db } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    let found = find_pipeline(workspace_id.clone(), pipeline_id.clone()) catch { _ => fail PipelineError.Storage }
+    let .Some(_) = found else { fail PipelineError.NotFound }
+    let source_cols = catalog.list_columns(workspace_id.clone(), source_dataset_id.clone()) catch { _ => fail PipelineError.Storage }
+    let target_cols = catalog.list_columns(workspace_id, target_dataset_id.clone()) catch { _ => fail PipelineError.Storage }
+    if source_cols.len() == 0 || source_cols.len() != target_cols.len() || source_dataset_id == target_dataset_id { fail PipelineError.InvalidName }
+    for i in 0..source_cols.len() {
+        if source_cols[i].type != target_cols[i].type { fail PipelineError.InvalidName }
+    }
+    upsert_copy_step(pipeline_id, source_dataset_id, target_dataset_id) catch { _ => fail PipelineError.Storage }
+}

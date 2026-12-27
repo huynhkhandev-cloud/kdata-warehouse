@@ -16,3 +16,17 @@ pub fn advance_pipeline_run(run_id: str, from_state: RunState, to_state: RunStat
         quotas.release_reservation(record.reservation_id.clone(), record.workspace_id.clone(), RUN_QUOTA_DIMENSION) catch { _ => fail PipelineError.Storage }
     }
 }
+
+/// Like `advance_pipeline_run` but reports whether the move happened instead of raising, for
+/// workers that must keep going. Every failure kind is named so none is silently dropped.
+pub fn try_advance_pipeline_run(run_id: str, from_state: RunState, to_state: RunState) -> bool needs { sql.Db, std.sys.Random } {
+    try { advance_pipeline_run(run_id, from_state, to_state)?; true } catch {
+        PipelineError.InvalidName => false,
+        PipelineError.Forbidden => false,
+        PipelineError.NotFound => false,
+        PipelineError.QuotaDenied => false,
+        PipelineError.InvalidTransition => false,
+        PipelineError.Storage => false,
+        PipelineError.Internal => false,
+    }
+}

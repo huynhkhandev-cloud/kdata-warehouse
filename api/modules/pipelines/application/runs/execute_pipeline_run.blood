@@ -1,0 +1,47 @@
+namespace pipelines;
+
+@derive(Copy, Eq, Show)
+pub enum ExecutionResult { Succeeded, Failed, NotRunnable }
+
+fn advanced(run_id: str, from_state: RunState, to_state: RunState) -> bool needs { sql.Db, std.sys.Random } {
+    try_advance_pipeline_run(run_id, from_state, to_state)
+}
+
+fn copy_in_transaction(workspace_id: str, source: str, target: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    warehouse.copy_dataset_rows(workspace_id, source, target)?
+}
+
+fn copy_in_tx_body(workspace_id: str, source: str, target: str) -> i64 needs { sql.Db } {
+    copy_in_transaction(workspace_id, source, target) ?? -1
+}
+
+/// The copy in its own transaction; -1 means it could not complete and nothing was written.
+fn copy_rows_or_minus_one(workspace_id: str, source: str, target: str) -> i64 needs { sql.Db } {
+    sql.tx(|mut tx: sql.Tx| -> i64 {
+        provide { sql.InTx(tx.id()) } { copy_in_tx_body(workspace_id.clone(), source.clone(), target.clone()) }
+    }) ?? -1
+}
+
+/// Runs one queued run to completion. Only one worker wins the queued-to-running move; the rows
+/// are then copied in a transaction and the run settles succeeded or failed, which also settles
+/// quota. Anything that is not a queued run is left untouched, and a run with no step or a failed
+/// copy is marked failed. Failures that cannot be settled are reported as `Failed` so the caller
+/// does not treat the job as done.
+pub fn execute_pipeline_run(run_id: str) -> ExecutionResult needs { sql.Db, std.sys.Random } {
+    let run = find_run(run_id.clone()) ?? .None
+    let .Some(record) = run else { return ExecutionResult.NotRunnable }
+    if record.state != "queued" { return ExecutionResult.NotRunnable }
+    if !advanced(run_id.clone(), RunState.Queued, RunState.Running) { return ExecutionResult.NotRunnable }
+
+    let step = find_copy_step(record.pipeline_id.clone()) ?? .None
+    let .Some(copy) = step else {
+        let _ = advanced(run_id, RunState.Running, RunState.Failed)
+        return ExecutionResult.Failed
+    }
+    let copied = copy_rows_or_minus_one(record.workspace_id.clone(), copy.source_dataset_id.clone(), copy.target_dataset_id.clone())
+    if copied < 0 {
+        let _ = advanced(run_id, RunState.Running, RunState.Failed)
+        return ExecutionResult.Failed
+    }
+    if advanced(run_id, RunState.Running, RunState.Succeeded) { ExecutionResult.Succeeded } else { ExecutionResult.Failed }
+}

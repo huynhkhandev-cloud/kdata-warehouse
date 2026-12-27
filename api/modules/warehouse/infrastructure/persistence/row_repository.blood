@@ -19,3 +19,8 @@ pub fn count_rows(workspace_id: str, dataset_id: str) -> i64 needs { sql.Db } fa
 pub fn read_rows(workspace_id: str, dataset_id: str, limit: i64) -> Vec<StoredRow> needs { sql.Db } fails { sql.Error } {
     sql"SELECT cells_json FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $dataset_id ORDER BY row_number LIMIT $limit".query_as<StoredRow>()?
 }
+
+/// Copies every row of one dataset into another inside the same workspace; returns the count.
+pub fn copy_dataset_rows(workspace_id: str, source_dataset_id: str, target_dataset_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"WITH copied AS (INSERT INTO warehouse.rows (workspace_id, dataset_id, cells_json) SELECT workspace_id, $target_dataset_id, cells_json FROM warehouse.rows WHERE workspace_id = $workspace_id AND dataset_id = $source_dataset_id ORDER BY row_number RETURNING 1) SELECT count(*)::bigint FROM copied".scalar<i64>()?
+}

@@ -30,3 +30,8 @@ pub fn mark_job_dead(id: str, error: str) -> () needs { sql.Db } fails { sql.Err
 pub fn count_jobs_in_state(kind: str, state: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT count(*) FROM outbox.jobs WHERE kind = $kind AND state = $state".scalar<i64>()?
 }
+
+/// Like `claim_next_job` but only for one kind, so a worker never takes work it cannot perform.
+pub fn claim_next_job_of_kind(kind: str) -> Option<JobRecord> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE outbox.jobs SET state = 'running', attempts = attempts + 1 WHERE id = (SELECT id FROM outbox.jobs WHERE kind = $kind AND state = 'pending' AND run_after <= now() ORDER BY run_after, id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id, kind, payload, attempts::bigint AS attempts".returning_opt<JobRecord>()?
+}

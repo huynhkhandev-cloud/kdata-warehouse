@@ -1,0 +1,16 @@
+namespace outbox;
+
+/// What a worker reports after running a claimed job.
+pub fn settle_job(job: JobRecord, outcome: JobOutcome) -> () needs { sql.Db } fails { OutboxError } {
+    match outcome {
+        JobOutcome.Succeeded => mark_job_done(job.id.clone()) catch { _ => fail OutboxError.Storage },
+        JobOutcome.PermanentFailure => mark_job_dead(job.id.clone(), "permanent failure") catch { _ => fail OutboxError.Storage },
+        JobOutcome.RetryLater => {
+            if should_retry(job.attempts) {
+                reschedule_job(job.id.clone(), backoff_seconds(job.attempts), "retry") catch { _ => fail OutboxError.Storage }
+            } else {
+                mark_job_dead(job.id.clone(), "attempts exhausted") catch { _ => fail OutboxError.Storage }
+            }
+        },
+    }
+}
