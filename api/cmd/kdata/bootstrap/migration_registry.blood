@@ -61,5 +61,7 @@ pub fn all_migrations() -> Vec<sql.Migration> {
     for m in move rows_copied_set { all.push(move m) }
     let purged_at_set = workspaces.workspace_purge_migrations()
     for m in move purged_at_set { all.push(move m) }
+    let run_event_set = pipelines.run_event_migrations()
+    for m in move run_event_set { all.push(move m) }
     all
 }

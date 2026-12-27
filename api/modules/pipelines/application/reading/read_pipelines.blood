@@ -54,3 +54,9 @@ pub fn list_pipeline_runs_page(workspace_id: str, actor_id: str, pipeline_id: st
     list_runs_page(workspace_id, pipeline_id, bounded, start) catch { _ => fail PipelineError.Storage }
 }
 
+
+/// The log of one run, only if it belongs to the workspace in the path.
+pub fn read_run_events(workspace_id: str, actor_id: str, run_id: str) -> Vec<RunEventRow> needs { sql.Db } fails { PipelineError } {
+    let run = read_pipeline_run(workspace_id.clone(), actor_id, run_id.clone())?
+    list_run_events(run.workspace_id.clone(), run_id) catch { _ => fail PipelineError.Storage }
+}

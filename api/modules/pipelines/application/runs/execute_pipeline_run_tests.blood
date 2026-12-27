@@ -34,6 +34,13 @@ test "a run copies rows into the target dataset, succeeds once, and a stepless r
             let .Some(record) = find_run(bare_run.clone())? else { fail PipelineError.Internal }
             assert record.state == "failed"
             assert record.failure_reason == "no_copy_step"
+            let good_log = read_run_events(ws, owner, run.clone())?
+            assert good_log.len() == 3
+            assert good_log[0].message == "started" && good_log[1].message == "copied 2 rows" && good_log[2].message == "succeeded"
+            let bad_log = read_run_events(ws, owner, bare_run.clone())?
+            assert bad_log.len() == 2 && bad_log[0].message == "started" && bad_log[1].message == "failed: no_copy_step"
+            let foreign = try { let _ = read_run_events("other-ws", owner, run.clone())?; PipelineError.Internal } catch { e => e }
+            assert foreign == PipelineError.NotFound
             let ledger = quotas.read_usage_events(ws, 10, 0)?
             assert ledger.len() == 1 && ledger[0].dimension_key == RUN_QUOTA_DIMENSION && ledger[0].quantity == 1
             let listed = list_pipeline_runs(ws, owner, bare)?
