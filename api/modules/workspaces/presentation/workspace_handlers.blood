@@ -1,0 +1,38 @@
+namespace workspaces;
+
+fn error_response(error: WorkspaceError) -> http.Response {
+    http.Response.error_json(workspace_http_status(error), workspace_error_code(error), "workspace request failed")
+}
+
+fn create_handler(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let body = try { req.json<CreateWorkspaceBody>()? } catch { http.Answered { answer } => return answer }
+    let id = try { create_workspace(caller.user_id, body.name, body.slug)? } catch { e => return error_response(e) }
+    http.Response.json(201u16, WorkspaceBody { id: id, name: body.name, slug: body.slug, status: "active" })
+}
+
+fn list_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let rows = try { list_workspaces_for_user(caller.user_id)? } catch { _ => return error_response(WorkspaceError.Storage) }
+    let items: Vec<WorkspaceBody> = []
+    for r in rows { items.push(WorkspaceBody { id: r.id.clone(), name: r.name.clone(), slug: r.slug.clone(), status: r.status.clone() }) }
+    http.Response.json(200u16, WorkspaceListBody { workspaces: items })
+}
+
+fn add_member_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let body = try { req.json<AddMemberBody>()? } catch { http.Answered { answer } => return answer }
+    let .Some(workspace_id) = req.param(0) else { return error_response(WorkspaceError.NotFound) }
+    try { add_member(workspace_id, caller.user_id, body.user_id, body.role)? } catch { e => return error_response(e) }
+    http.Response.no_content()
+}
+
+/// Dispatches a workspaces route. Handlers stay thin: authenticate, parse, one use case, map result.
+pub fn handle_workspace_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    match req.route_id() {
+        ROUTE_CREATE_WORKSPACE => create_handler(req),
+        ROUTE_LIST_WORKSPACES => list_handler(req),
+        ROUTE_ADD_MEMBER => add_member_handler(req),
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

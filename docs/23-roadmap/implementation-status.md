@@ -27,6 +27,6 @@ Identity and sessions, persistence (PostgreSQL repositories, migrations), HTTP A
 
 ## Update: backend work on `develop`
 
-Implemented and committed (not pushed): `kernel`, `identity` (registration, sessions, sign-in API, integration-tested against PostgreSQL through an in-process HTTP loopback). PostgreSQL access (`sql.pg`) and the HTTP server/client (`http`) were verified to work with Blood 0.0.22; both packages' crypto and TLS are documented by Blood as unaudited pre-alpha.
+Implemented and committed (not pushed): `kernel`; `identity` (registration, sessions, sign-in API); `quotas` (atomic reservations, usage ledger); `commercial` (plans, Free plan, subscriptions, configurable limits); `workspaces` (creation under an ownership limit, membership, role authorization, HTTP API); and the `kdata` executable (`migrate`, `serve`). All were integration-tested against PostgreSQL, and the server was exercised over a real socket with curl. PostgreSQL access (`sql.pg`) and the HTTP server/client (`http`) were verified to work with Blood 0.0.22; both packages' crypto and TLS are documented by Blood as unaudited pre-alpha.
 
 Open architecture issue: application use cases call repository functions in the same package, so the application layer is not isolated from persistence by the compiler. Repositories should become `service` ports with `Postgres` and in-memory layers.

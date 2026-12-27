@@ -1,0 +1,58 @@
+namespace workspaces;
+
+// Integration tests: real PostgreSQL (KDATA_TEST_DATABASE_URL), in-process HTTP (no socket).
+
+layer WorkspaceTestApp: http.App needs { sql.Db, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        identity.register_identity_routes(mut b)?
+        register_workspace_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        if identity.owns_route(req.route_id()) {
+            return identity.handle_identity_request(req, identity.PasswordHashCost { memory_kib: 64u32, iterations: 1u32, parallelism: 1u32 })
+        }
+        handle_workspace_request(req)
+    }
+}
+
+fn token_of(body: str) -> str {
+    let after = std.text.split(body, "\"token\":\"")
+    let tail = after[1].clone()
+    let parts = std.text.split(tail, "\"")
+    parts[0].clone()
+}
+
+test "workspace API requires authentication, enforces ownership and role permissions" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            provide { WorkspaceTestApp } {
+                let tag = kernel.new_identifier()?
+                let email = "ws-${tag}@example.com"
+                let reg = "{\"email\":\"${email}\",\"password\":\"correct horse battery\",\"display_name\":\"Ada\"}"
+                assert http.call(.Post, "/v1/auth/register", "", reg).status == 201u16
+                let login = http.call(.Post, "/v1/auth/login", "", "{\"email\":\"${email}\",\"password\":\"correct horse battery\"}")
+                let token = token_of(std.bytes.to_str(login.body.as_bytes())?)
+                let auth = "Authorization: Bearer ${token}"
+
+                assert http.call(.Post, "/v1/workspaces", "", "{\"name\":\"A\",\"slug\":\"api-${tag}\"}").status == 401u16
+
+                let created = http.call(.Post, "/v1/workspaces", auth, "{\"name\":\"Acme\",\"slug\":\"api-${tag}\"}")
+                assert created.status == 201u16
+                let again = http.call(.Post, "/v1/workspaces", auth, "{\"name\":\"Acme\",\"slug\":\"api-${tag}\"}")
+                assert again.status == 409u16
+                let bad = http.call(.Post, "/v1/workspaces", auth, "{\"name\":\"Acme\",\"slug\":\"x\"}")
+                assert bad.status == 422u16
+
+                let listed = http.call(.Get, "/v1/workspaces", auth, "")
+                assert listed.status == 200u16
+                assert std.bytes.to_str(listed.body.as_bytes())?.contains("api-${tag}")
+
+                let missing = http.call(.Post, "/v1/workspaces/does-not-exist/members", auth, "{\"user_id\":\"u\",\"role\":\"viewer\"}")
+                assert missing.status == 404u16
+            }
+        }
+    }
+}

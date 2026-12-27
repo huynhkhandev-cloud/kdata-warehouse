@@ -1,6 +1,6 @@
 # Development Guide
 
-> Status: **target-state guide.** `api/` is empty today; `app/` and `platform/` are Vite + React 19 + TypeScript scaffolds **[V]**. Commands for the backend are provisional until spikes S6 and S8 confirm Blood's build/test workflow ([blood-feasibility](13-backend/blood-feasibility.md)). Do not treat any backend command below as verified.
+> Status: **target-state guide.** `api/` holds the first implemented backend modules (identity, workspaces, quotas, commercial) and a runnable `kdata` executable **[V: run on develop]**; `app/` and `platform/` are Vite + React 19 + TypeScript scaffolds **[V]**. The `blood check`, `lint` and `test` commands below were executed; `blood build` for release artifacts was not.
 
 ## Prerequisites
 
@@ -59,3 +59,25 @@ Commit format `type: description` (feat, fix, refactor, docs, test, chore, perf,
 ## Docs workflow
 
 Edit Markdown under `docs/`; keep links relative; run the docs link check (to be added to CI) before opening a PR.
+
+## Running the backend locally
+
+Blood 0.0.22 must be installed (`~/.blood/bin` on `PATH`). Use any PostgreSQL 15+ instance; for a throwaway local one:
+
+```bash
+docker run -d --name kdata-pg-dev -p 54329:5432 -e POSTGRES_PASSWORD=<choose-a-local-password> -e POSTGRES_DB=kdata_ops postgres:17
+```
+
+```bash
+export KDATA_DATABASE_URL="postgres://postgres:<password>@127.0.0.1:54329/kdata_ops"
+cd api/cmd/kdata && blood run -- migrate   # applies pending migrations of every module
+cd api/cmd/kdata && blood run -- serve     # HTTP API on KDATA_HTTP_PORT (default 8080)
+```
+
+Integration tests read `KDATA_TEST_DATABASE_URL` (same format; run `migrate` against that database first). Without it they return early, so CI must set it:
+
+```bash
+cd api && KDATA_TEST_DATABASE_URL="$KDATA_DATABASE_URL" blood test
+```
+
+Migration versions are global dates (`YYYYMMDDNN`) and must always be higher than any applied version.

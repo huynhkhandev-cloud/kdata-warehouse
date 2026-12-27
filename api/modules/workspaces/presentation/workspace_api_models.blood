@@ -1,0 +1,13 @@
+namespace workspaces;
+
+@derive(std.Json)
+pub struct CreateWorkspaceBody { pub name: str, pub slug: str }
+
+@derive(std.Json)
+pub struct WorkspaceBody { pub id: str, pub name: str, pub slug: str, pub status: str }
+
+@derive(std.Json)
+pub struct WorkspaceListBody { pub workspaces: Vec<WorkspaceBody> }
+
+@derive(std.Json)
+pub struct AddMemberBody { pub user_id: str, pub role: str }
