@@ -1,0 +1,14 @@
+namespace kernel;
+
+/// Number of random bytes behind every public identifier and opaque token.
+pub const IDENTIFIER_BYTES: u64 = 16
+
+/// A new unguessable identifier: 128 random bits as 32 hex characters.
+pub fn new_identifier() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    hex_encode(std.sys.Random.bytes(IDENTIFIER_BYTES)?)
+}
+
+/// A new opaque secret token (256 random bits as 64 hex characters).
+pub fn new_secret_token() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    hex_encode(std.sys.Random.bytes(IDENTIFIER_BYTES * 2)?)
+}

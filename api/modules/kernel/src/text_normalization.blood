@@ -1,0 +1,11 @@
+namespace kernel;
+
+/// ASCII-only lower casing; non-ASCII bytes are kept unchanged.
+pub fn ascii_lowercase(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b: u8 = text.byte(i)
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32u8) } else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}

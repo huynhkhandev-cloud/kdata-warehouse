@@ -1,5 +1,13 @@
 /// KData API workspace: one package per business module (see docs/22-development-standards).
+/// Grants below are exactly those `blood pkg add` reported for sql.pg and http; reviewed as the
+/// capability ceiling for third-party transitive packages.
 Workspace {
-    members: ["modules/*"]
+    members: ["modules/*", "cmd/*"]
     toolchain: "0.0.22"
+    grants: [
+        Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
+        Grant { via: ["sql.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+    ]
 }

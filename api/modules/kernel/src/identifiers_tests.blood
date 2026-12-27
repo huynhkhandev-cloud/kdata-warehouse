@@ -1,0 +1,16 @@
+namespace kernel;
+
+test "identifiers are 32 hex characters and unique" {
+    provide { std.sys.Random.Live } {
+        let a = new_identifier()?
+        let b = new_identifier()?
+        assert a.len() == 32
+        assert a != b
+    }
+}
+
+test "secret tokens are 64 hex characters" {
+    provide { std.sys.Random.Live } {
+        assert new_secret_token()?.len() == 64
+    }
+}

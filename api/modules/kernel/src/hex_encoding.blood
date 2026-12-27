@@ -1,0 +1,35 @@
+namespace kernel;
+
+const HEX_DIGITS: str = "0123456789abcdef"
+
+/// Lower-case hexadecimal text for the given bytes.
+pub fn hex_encode(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for i in 0..data.len() {
+        let b: u8 = data[i]
+        out.push_byte(HEX_DIGITS.byte(((b / 16u8)).to_u64()))
+        out.push_byte(HEX_DIGITS.byte((b % 16u8).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+fn hex_value(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10u8) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10u8) }
+    .None
+}
+
+/// Decodes hexadecimal text (either case). Fails on odd length or a non-hex digit.
+pub fn hex_decode(text: str) -> Vec<u8> fails { std.Malformed } {
+    if text.len() % 2 != 0 { fail std.Malformed { at: 0 } }
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 2)
+    let i: u64 = 0
+    while i < text.len() {
+        let hi = hex_value(text.byte(i)) ?? fail std.Malformed { at: i }
+        let lo = hex_value(text.byte(i + 1)) ?? fail std.Malformed { at: i + 1 }
+        out.push(hi * 16u8 + lo)
+        i = i + 2
+    }
+    out
+}

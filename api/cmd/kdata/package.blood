@@ -1,0 +1,6 @@
+/// KData API executable: composition root and process roles.
+Package {
+    name: "kdata"
+    entry: "kdata.main"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }, Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

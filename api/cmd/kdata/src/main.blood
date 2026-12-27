@@ -1,0 +1,17 @@
+namespace kdata;
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let code: u8 = try {
+            let cfg = pg.Config.from_url("postgres://postgres:kdata_dev_only@127.0.0.1:54329/kdata_ops")?
+            provide { sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)) } {
+                let one = sql"SELECT 1".scalar<i64>()?
+                std.sys.Stdio.eprintln("db ok ${one}")
+            }
+            0u8
+        } catch {
+            _ => { std.sys.Stdio.eprintln("startup failed"); 1u8 }
+        }
+        code
+    }
+}

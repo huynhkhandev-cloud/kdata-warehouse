@@ -1,0 +1,4 @@
+/// Shared kernel: identifiers, encoding and API error helpers. No business rules.
+Package {
+    name: "kernel"
+}

@@ -1,0 +1,5 @@
+namespace kernel;
+
+test "ascii lowercase changes only ASCII capitals" {
+    assert ascii_lowercase("Ada.Lovelace@Example.COM") == "ada.lovelace@example.com"
+}

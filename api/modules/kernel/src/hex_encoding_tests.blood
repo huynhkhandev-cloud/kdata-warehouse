@@ -1,0 +1,24 @@
+namespace kernel;
+
+test "hex encoding is lower case and two digits per byte" {
+    let bytes: Vec<u8> = [0u8, 15u8, 16u8, 255u8]
+    assert hex_encode(bytes) == "000f10ff"
+}
+
+test "hex encoding of nothing is empty" {
+    let none: Vec<u8> = []
+    assert hex_encode(none) == ""
+}
+
+test "hex decoding reverses encoding" {
+    let bytes: Vec<u8> = [1u8, 171u8, 255u8]
+    assert hex_decode(hex_encode(bytes))? == bytes
+}
+
+test "hex decoding rejects odd length and bad digits" {
+    let marker: Vec<u8> = [9u8]
+    let odd = try { hex_decode("abc")? } catch { std.Malformed { .. } => marker.clone() }
+    assert odd == marker
+    let bad = try { hex_decode("zz")? } catch { std.Malformed { .. } => marker.clone() }
+    assert bad == marker
+}

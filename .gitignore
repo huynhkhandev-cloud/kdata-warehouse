@@ -12,6 +12,6 @@ coverage/
 .vite/
 *.tsbuildinfo
 # Blood build output and local cache
-api/.blood/
+.blood/
 api/target/
 data/
