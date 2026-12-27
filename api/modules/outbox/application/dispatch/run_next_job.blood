@@ -9,6 +9,17 @@ pub enum JobOutcome { Succeeded, RetryLater, PermanentFailure }
 /// but before settling will run it again.
 pub fn run_next_job(handler: |str, str| -> JobOutcome from {}) -> bool needs { sql.Db } fails { OutboxError } {
     let claimed = claim_next_job() catch { _ => fail OutboxError.Storage }
+    run_claimed_job(claimed, handler)?
+}
+
+/// Like `run_next_job` but only takes a job of one kind, so tests and specialised workers never
+/// run (and settle) other jobs that happen to be due.
+pub fn run_next_job_of_kind(kind: str, handler: |str, str| -> JobOutcome from {}) -> bool needs { sql.Db } fails { OutboxError } {
+    let claimed = claim_next_job_of_kind(kind) catch { _ => fail OutboxError.Storage }
+    run_claimed_job(claimed, handler)?
+}
+
+fn run_claimed_job(claimed: Option<JobRecord>, handler: |str, str| -> JobOutcome from {}) -> bool needs { sql.Db } fails { OutboxError } {
     let .Some(job) = claimed else { return false }
     let outcome = handler(job.kind.clone(), job.payload.clone())
     match outcome {

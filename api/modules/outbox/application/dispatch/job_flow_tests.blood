@@ -11,10 +11,10 @@ test "a job is enqueued once per dedupe key, runs once, and failures back off" {
             assert enqueue_job(kind.clone(), "{}", "k1")?
             assert !enqueue_job(kind.clone(), "{}", "k1")?
             assert count_jobs_in_state(kind.clone(), "pending")? == 1
-            // Drain unrelated pending jobs of other tests first by running until ours is done.
+            // Only jobs of this test's own kind are run, so other pending jobs are never touched.
             let guard: i64 = 0
             while count_jobs_in_state(kind, "done")? == 0 && guard < 50 {
-                let _ = run_next_job(ok_handler)?
+                let _ = run_next_job_of_kind(kind, ok_handler)?
                 guard = guard + 1
             }
             assert count_jobs_in_state(kind, "done")? == 1
@@ -23,7 +23,7 @@ test "a job is enqueued once per dedupe key, runs once, and failures back off" {
             assert enqueue_job(retry_kind.clone(), "{}", "r1")?
             let guard2: i64 = 0
             while count_jobs_in_state(retry_kind, "pending")? == 1 && count_jobs_in_state(retry_kind, "running")? == 0 && guard2 < 50 {
-                let _ = run_next_job(retry_handler)?
+                let _ = run_next_job_of_kind(retry_kind, retry_handler)?
                 guard2 = guard2 + 1
                 if count_jobs_in_state(retry_kind, "pending")? == 1 { break }
             }

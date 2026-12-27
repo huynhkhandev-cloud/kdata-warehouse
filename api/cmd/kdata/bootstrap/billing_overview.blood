@@ -182,18 +182,23 @@ pub fn handle_entitlement_check(req: http.Request) -> http.Response needs { sql.
         commercial.CommercialError.Storage => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
         commercial.CommercialError.Internal => return http.Response.error_json(503u16, "unavailable", "entitlements are unavailable"),
     }
+    let buckets = quotas.list_current_buckets(workspace_id.clone()) ?? []
+    http.Response.json(200u16, decide_entitlement(rows, buckets, body.key.clone()))
+}
+
+/// Pure decision for one key. A bucket with no row for the current period has nothing left.
+pub fn decide_entitlement(rows: Vec<commercial.EntitlementRow>, buckets: Vec<quotas.BucketUsage>, key: str) -> EntitlementCheckResult {
     for r in rows {
-        if r.dimension_key == body.key {
+        if r.dimension_key == key {
             let remaining: i64 = -1
             let allowed = r.enabled
             if r.kind == "bucket" {
-                let buckets = quotas.list_current_buckets(workspace_id.clone()) ?? []
                 remaining = 0
-                for b in buckets { if b.dimension_key == body.key { remaining = b.allowance - b.consumed - b.reserved } }
+                for b in buckets { if b.dimension_key == key { remaining = b.allowance - b.consumed - b.reserved } }
                 allowed = r.enabled && remaining > 0
             }
-            return http.Response.json(200u16, EntitlementCheckResult { key: body.key.clone(), known: true, allowed: allowed, kind: r.kind.clone(), limit_value: r.limit_value, remaining: remaining })
+            return EntitlementCheckResult { key: key.clone(), known: true, allowed: allowed, kind: r.kind.clone(), limit_value: r.limit_value, remaining: remaining }
         }
     }
-    http.Response.json(200u16, EntitlementCheckResult { key: body.key.clone(), known: false, allowed: false, kind: "", limit_value: -1, remaining: -1 })
+    EntitlementCheckResult { key: key.clone(), known: false, allowed: false, kind: "", limit_value: -1, remaining: -1 }
 }

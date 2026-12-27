@@ -54,3 +54,24 @@ test "the provider catalog names every configurable provider and no SMTP" {
     for t in types { assert t.fields.len() >= 2 && t.fields[0] == "from_address" }
 }
 
+fn ent_row(key: str, kind: str, enabled: bool, limit: i64) -> commercial.EntitlementRow {
+    commercial.EntitlementRow { dimension_key: key.clone(), kind: kind.clone(), enabled: enabled, limit_value: limit, period_seconds: 0 }
+}
+
+test "an entitlement decision follows the switch, the bucket balance and unknown keys" {
+    let rows: Vec<commercial.EntitlementRow> = [ent_row("sw.on", "switch", true, -1), ent_row("sw.off", "switch", false, -1), ent_row("bk", "bucket", true, 10), ent_row("bk.off", "bucket", false, 10)]
+    let usage: Vec<quotas.BucketUsage> = [quotas.BucketUsage { dimension_key: "bk", allowance: 10, consumed: 6, reserved: 3, period_end: "x" }, quotas.BucketUsage { dimension_key: "bk.off", allowance: 10, consumed: 0, reserved: 0, period_end: "x" }]
+    assert decide_entitlement(rows.clone(), usage.clone(), "sw.on").allowed
+    assert !decide_entitlement(rows.clone(), usage.clone(), "sw.off").allowed
+    let open = decide_entitlement(rows.clone(), usage.clone(), "bk")
+    assert open.allowed && open.remaining == 1 && open.limit_value == 10
+    assert !decide_entitlement(rows.clone(), usage.clone(), "bk.off").allowed
+    let none: Vec<quotas.BucketUsage> = []
+    let empty = decide_entitlement(rows.clone(), none, "bk")
+    assert !empty.allowed && empty.remaining == 0
+    let unknown = decide_entitlement(rows.clone(), usage.clone(), "zzz")
+    assert !unknown.known && !unknown.allowed
+    let full: Vec<quotas.BucketUsage> = [quotas.BucketUsage { dimension_key: "bk", allowance: 10, consumed: 7, reserved: 3, period_end: "x" }]
+    assert !decide_entitlement(rows, full, "bk").allowed
+}
+
