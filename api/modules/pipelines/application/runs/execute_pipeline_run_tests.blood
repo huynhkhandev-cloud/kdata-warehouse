@@ -86,3 +86,30 @@ test "a pipeline's runs are listed newest first even when created within one sec
     }
 }
 
+test "one pipeline can be read with its copy step and schedule, and only inside its workspace" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Rd", "rd-${tag}")?
+            let other = workspaces.create_workspace(owner.clone(), "Rd2", "rd2-${tag}")?
+            let source = catalog.define_dataset(ws.clone(), owner.clone(), "src", "", two_cols())?
+            let target = catalog.define_dataset(ws.clone(), owner.clone(), "dst", "", two_cols())?
+            let p = create_pipeline(ws.clone(), owner.clone(), "copy", "internal")?
+            let bare = read_pipeline(ws.clone(), owner.clone(), p.clone())?
+            assert bare.summary.name == "copy"
+            let has_step = match bare.copy_step { .Some(_) => true, .None => false }
+            assert !has_step
+            set_copy_step(ws.clone(), owner.clone(), p.clone(), source.clone(), target.clone())?
+            set_pipeline_schedule(ws.clone(), owner.clone(), p.clone(), 3600, true)?
+            let full = read_pipeline(ws.clone(), owner.clone(), p.clone())?
+            assert full.summary.schedule_seconds == 3600 && full.summary.schedule_enabled
+            let .Some(step) = full.copy_step else { fail PipelineError.Internal }
+            assert step.source_dataset_id == source && step.target_dataset_id == target
+            let wrong_ws = try { let _ = read_pipeline(other.clone(), owner.clone(), p.clone())?; PipelineError.Internal } catch { e => e }
+            assert wrong_ws == PipelineError.NotFound
+        }
+    }
+}
+

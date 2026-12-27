@@ -28,3 +28,18 @@ pub fn read_pipeline_run(workspace_id: str, actor_id: str, run_id: str) -> RunRe
     if run.workspace_id != workspace_id { fail PipelineError.NotFound }
     run
 }
+
+/// One pipeline with its schedule and, if set, its copy step. Any workspace member may read it.
+pub struct PipelineDetail { pub summary: PipelineSummary, pub copy_step: Option<CopyStepRecord> }
+
+pub fn read_pipeline(workspace_id: str, actor_id: str, pipeline_id: str) -> PipelineDetail needs { sql.Db } fails { PipelineError } {
+    authorize_view(workspace_id.clone(), actor_id)?
+    let all = list_pipelines(workspace_id.clone()) catch { _ => fail PipelineError.Storage }
+    for p in all {
+        if p.id == pipeline_id {
+            let step = find_copy_step(pipeline_id.clone()) catch { _ => fail PipelineError.Storage }
+            return PipelineDetail { summary: p.clone(), copy_step: step }
+        }
+    }
+    fail PipelineError.NotFound
+}
