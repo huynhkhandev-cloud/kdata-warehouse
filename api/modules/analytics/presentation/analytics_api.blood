@@ -44,6 +44,7 @@ pub const ROUTE_METRIC_BREAKDOWN: u32 = 1303u32
 pub const ROUTE_CREATE_DASHBOARD: u32 = 1304u32
 pub const ROUTE_LIST_DASHBOARDS: u32 = 1305u32
 pub const ROUTE_READ_DASHBOARD: u32 = 1306u32
+pub const ROUTE_DELETE_DASHBOARD: u32 = 1307u32
 
 pub fn register_analytics_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/metrics", ROUTE_DEFINE_METRIC)?
@@ -53,6 +54,7 @@ pub fn register_analytics_routes(mut b: http.RouterBuilder) fails { http.RouteCo
     b.add(.Post, "/v1/workspaces/{id}/dashboards", ROUTE_CREATE_DASHBOARD)?
     b.add(.Get, "/v1/workspaces/{id}/dashboards", ROUTE_LIST_DASHBOARDS)?
     b.add(.Get, "/v1/workspaces/{id}/dashboards/{dashboard}", ROUTE_READ_DASHBOARD)?
+    b.add(.Delete, "/v1/workspaces/{id}/dashboards/{dashboard}", ROUTE_DELETE_DASHBOARD)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 1300u32 && route_id < 1400u32 }
@@ -106,6 +108,11 @@ pub fn handle_analytics_request(req: http.Request) -> http.Response needs { sql.
             let lines: Vec<DashboardValueLine> = []
             for v in view.values { lines.push(DashboardValueLine { metric_id: v.metric_id.clone(), metric_name: v.metric_name.clone(), value: v.value.clone() }) }
             http.Response.json(200u16, DashboardViewBody { id: view.id.clone(), name: view.name.clone(), values: lines })
+        },
+        ROUTE_DELETE_DASHBOARD => {
+            let .Some(dashboard_id) = req.param(1) else { return error_response(AnalyticsError.NotFound) }
+            try { delete_dashboard(workspace_id, caller.user_id, dashboard_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }

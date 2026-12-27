@@ -54,3 +54,23 @@ pub fn read_dashboard(workspace_id: str, actor_id: str, dashboard_id: str) -> Da
     }
     DashboardView { id: dashboard.id.clone(), name: dashboard.name.clone(), values: values }
 }
+
+fn delete_in_transaction(workspace_id: str, dashboard_id: str) -> () needs { sql.Db } fails { AnalyticsError, sql.Error } {
+    let found = find_dashboard(workspace_id.clone(), dashboard_id.clone())?
+    let .Some(_) = found else { fail AnalyticsError.NotFound }
+    delete_dashboard_items(dashboard_id.clone())?
+    if !delete_dashboard_row(workspace_id, dashboard_id)? { fail AnalyticsError.NotFound }
+}
+
+/// Removes a dashboard and its item list; the metrics themselves stay. Needs edit rights.
+pub fn delete_dashboard(workspace_id: str, actor_id: str, dashboard_id: str) -> () needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.EditContent)?
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { delete_in_transaction(workspace_id.clone(), dashboard_id.clone())? }
+        })?
+    } catch {
+        AnalyticsError.NotFound => fail AnalyticsError.NotFound,
+        _ => fail AnalyticsError.Storage,
+    }
+}

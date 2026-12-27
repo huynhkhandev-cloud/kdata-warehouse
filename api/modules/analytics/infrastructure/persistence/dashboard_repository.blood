@@ -25,3 +25,12 @@ pub struct DashboardMetricId { pub metric_id: str }
 pub fn list_dashboard_metric_ids(dashboard_id: str) -> Vec<DashboardMetricId> needs { sql.Db } fails { sql.Error } {
     sql"SELECT metric_id FROM analytics.dashboard_items WHERE dashboard_id = $dashboard_id ORDER BY position".query_as<DashboardMetricId>()?
 }
+
+pub fn delete_dashboard_items(dashboard_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM analytics.dashboard_items WHERE dashboard_id = $dashboard_id".exec()?
+}
+
+pub fn delete_dashboard_row(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"DELETE FROM analytics.dashboards WHERE workspace_id = $workspace_id AND id = $id".exec()?
+    changed == 1
+}
