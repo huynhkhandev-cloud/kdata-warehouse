@@ -1,7 +1,7 @@
 namespace audit;
 
 @derive(sql.Row)
-pub struct AuditRecord { pub id: str, pub actor_id: str, pub action: str, pub target: str, pub detail: str }
+pub struct AuditRecord { pub id: str, pub actor_id: str, pub action: str, pub target: str, pub detail: str, pub occurred_at: str }
 
 pub fn insert_event(id: str, e: AuditEntry) -> () needs { sql.Db } fails { sql.Error } {
     let detail = bounded_detail(e.detail.clone())
@@ -9,5 +9,5 @@ pub fn insert_event(id: str, e: AuditEntry) -> () needs { sql.Db } fails { sql.E
 }
 
 pub fn list_workspace_events(workspace_id: str, limit: i64) -> Vec<AuditRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, actor_id, action, target, detail FROM audit.events WHERE workspace_id = $workspace_id ORDER BY occurred_at DESC, id LIMIT $limit".query_as<AuditRecord>()?
+    sql"SELECT id, actor_id, action, target, detail, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at FROM audit.events WHERE workspace_id = $workspace_id ORDER BY audit.events.occurred_at DESC, id LIMIT $limit".query_as<AuditRecord>()?
 }

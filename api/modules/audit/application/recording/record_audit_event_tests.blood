@@ -15,6 +15,8 @@ test "audit events are recorded, listed newest first, and cannot be altered" {
             record_audit_event(AuditEntry { actor_id: "u1", workspace_id: ws.clone(), action: "member.add", target: "u2", detail: "viewer" })?
             let rows = list_workspace_events(ws, 10)?
             assert rows.len() == 2
+            assert rows[0].action == "member.add" && rows[1].action == "workspace.create"
+            assert rows[0].occurred_at.len() == 20 && rows[0].occurred_at.ends_with("Z")
             // The append-only trigger makes this statement fail; `?? 0` turns the failure into 0 rows.
             let changed = sql"UPDATE audit.events SET detail = 'x' WHERE workspace_id = $ws".exec() ?? 0
             assert changed == 0
