@@ -66,3 +66,21 @@ test "a pipeline without runs can be deleted, one with runs cannot" {
     }
 }
 
+test "a pipeline's runs are listed newest first even when created within one second" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Ord", "ord-${tag}")?
+            let p = create_pipeline(ws.clone(), owner.clone(), "p", "internal")?
+            let first = start_pipeline_run(ws.clone(), owner.clone(), p.clone(), "o1")?
+            let second = start_pipeline_run(ws.clone(), owner.clone(), p.clone(), "o2")?
+            let third = start_pipeline_run(ws.clone(), owner.clone(), p.clone(), "o3")?
+            let listed = list_pipeline_runs(ws.clone(), owner.clone(), p)?
+            assert listed.len() == 3
+            assert listed[0].id == third && listed[1].id == second && listed[2].id == first
+        }
+    }
+}
+
