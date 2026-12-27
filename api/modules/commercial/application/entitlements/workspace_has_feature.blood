@@ -5,3 +5,10 @@ namespace commercial;
 pub fn workspace_has_feature(workspace_id: str, feature_key: str) -> bool needs { sql.Db } {
     workspace_has_enabled_dimension(workspace_id, feature_key) ?? false
 }
+
+/// The plan key of the workspace's subscription, for display. Fails when there is none.
+pub fn workspace_plan_key(workspace_id: str) -> str needs { sql.Db } fails { sql.Error, CommercialError } {
+    let found = find_subscription_by_workspace(workspace_id)?
+    let .Some(sub) = found else { fail CommercialError.FreePlanMissing }
+    sub.plan_key.clone()
+}

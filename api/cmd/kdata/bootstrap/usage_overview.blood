@@ -1,0 +1,40 @@
+namespace kdata;
+
+pub const ROUTE_USAGE_OVERVIEW: u32 = 1202u32
+
+@derive(std.Json)
+pub struct UsageLine { pub dimension_key: str, pub allowance: i64, pub consumed: i64, pub reserved: i64, pub resets_at: str }
+
+@derive(std.Json)
+pub struct UsageBody { pub plan_key: str, pub usage: Vec<UsageLine> }
+
+pub fn register_usage_overview_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/workspaces/{id}/usage", ROUTE_USAGE_OVERVIEW)?
+}
+
+fn usage_not_found() -> http.Response { http.Response.error_json(404u16, "not_found", "route not found") }
+
+/// The workspace's plan and the current period's quota buckets. Any member may read it; a
+/// non-member gets 404. `remaining` is allowance minus consumed minus reserved, left to the client.
+pub fn handle_usage_overview(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    let .Some(workspace_id) = req.param(0) else { return usage_not_found() }
+    let member = try { workspaces.authorize_workspace_action(workspace_id.clone(), caller.user_id.clone(), workspaces.WorkspacePermission.ViewWorkspace)?; true } catch {
+        workspaces.WorkspaceError.NotFound => false,
+        workspaces.WorkspaceError.Forbidden => false,
+        workspaces.WorkspaceError.InvalidName => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        workspaces.WorkspaceError.InvalidSlug => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        workspaces.WorkspaceError.SlugTaken => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        workspaces.WorkspaceError.OwnershipLimitReached => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        workspaces.WorkspaceError.AlreadyMember => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        workspaces.WorkspaceError.InvalidRole => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        workspaces.WorkspaceError.Storage => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+        workspaces.WorkspaceError.Internal => return http.Response.error_json(503u16, "unavailable", "usage is unavailable"),
+    }
+    if !member { return usage_not_found() }
+    let plan = commercial.workspace_plan_key(workspace_id.clone()) ?? ""
+    let buckets = quotas.list_current_buckets(workspace_id) ?? []
+    let lines: Vec<UsageLine> = []
+    for b in buckets { lines.push(UsageLine { dimension_key: b.dimension_key.clone(), allowance: b.allowance, consumed: b.consumed, reserved: b.reserved, resets_at: b.period_end.clone() }) }
+    http.Response.json(200u16, UsageBody { plan_key: plan, usage: lines })
+}

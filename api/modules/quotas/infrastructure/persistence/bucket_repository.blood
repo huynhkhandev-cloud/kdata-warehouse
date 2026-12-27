@@ -42,3 +42,11 @@ pub fn set_current_bucket_allowance(workspace_id: str, dimension_key: str, allow
 pub fn clamp_current_bucket_allowance(workspace_id: str, dimension_key: str, allowance: i64) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE quotas.resource_buckets SET allowance = GREATEST($allowance, consumed + reserved) WHERE workspace_id = $workspace_id AND dimension_key = $dimension_key AND period_end > now()".exec()?
 }
+
+@derive(sql.Row)
+pub struct BucketUsage { pub dimension_key: str, pub allowance: i64, pub consumed: i64, pub reserved: i64, pub period_end: str }
+
+/// Every bucket whose period covers now, for a usage screen.
+pub fn list_current_buckets(workspace_id: str) -> Vec<BucketUsage> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT dimension_key, allowance, consumed, reserved, to_char(period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS period_end FROM quotas.resource_buckets WHERE workspace_id = $workspace_id AND period_start <= now() AND period_end > now() ORDER BY dimension_key".query_as<BucketUsage>()?
+}
