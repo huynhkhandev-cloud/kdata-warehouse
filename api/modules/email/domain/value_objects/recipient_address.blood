@@ -1,0 +1,21 @@
+namespace email;
+
+@derive(Copy, Eq)
+pub enum RecipientFault { Empty, TooLong, Malformed }
+
+/// A syntactically plausible address: one `@`, non-empty local part, a dot in the domain,
+/// no whitespace or control characters (which would allow header injection).
+pub fn normalize_recipient(raw: str) -> str fails { RecipientFault } {
+    let value = kernel.ascii_lowercase(raw.trim())
+    if value.len() == 0 { fail RecipientFault.Empty }
+    if value.len() > 254 { fail RecipientFault.TooLong }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b <= 32 || b == 127 { fail RecipientFault.Malformed }
+    }
+    let parts = std.text.split(value, "@")
+    if parts.len() != 2 { fail RecipientFault.Malformed }
+    let domain = parts[1].clone()
+    if parts[0].len() == 0 || !domain.contains(".") || domain.starts_with(".") || domain.ends_with(".") { fail RecipientFault.Malformed }
+    value
+}

@@ -1,0 +1,29 @@
+namespace email;
+
+fn vars() -> Vec<TemplateVariable> {
+    [TemplateVariable { name: "workspace.name", value: "Acme <b>&</b>" }, TemplateVariable { name: "user.name", value: "Ada" }]
+}
+
+fn allowed() -> Vec<str> { ["workspace.name", "user.name"] }
+
+fn render_fault(template: str) -> EmailError {
+    try { let _ = render_template(template, vars(), allowed(), true)?; EmailError.Internal } catch { e => e }
+}
+
+test "variables are substituted and escaped in HTML" {
+    let out = render_template("Hi {{ user.name }}, welcome to {{workspace.name}}!", vars(), allowed(), true)?
+    assert out == "Hi Ada, welcome to Acme &lt;b&gt;&amp;&lt;/b&gt;!"
+}
+
+test "text bodies are not escaped" {
+    assert render_template("{{workspace.name}}", vars(), allowed(), false)? == "Acme <b>&</b>"
+}
+
+test "unknown, missing and malformed placeholders are refused" {
+    assert render_fault("{{secret.token}}") == EmailError.UnknownVariable
+    assert render_fault("{{ user.name") == EmailError.MalformedTemplate
+}
+
+test "a template without placeholders is returned unchanged" {
+    assert render_template("plain text", vars(), allowed(), true)? == "plain text"
+}

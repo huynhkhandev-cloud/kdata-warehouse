@@ -1,0 +1,28 @@
+namespace email;
+
+@derive(Copy, Eq, Show)
+pub enum EmailError {
+    TemplateNotFound,
+    UnknownVariable,
+    MissingVariable,
+    MalformedTemplate,
+    InvalidRecipient,
+    QuotaDenied,
+    Suppressed,
+    Storage,
+    Internal,
+}
+
+pub fn email_http_status(error: EmailError) -> u16 {
+    match error {
+        EmailError.TemplateNotFound => 404u16,
+        EmailError.UnknownVariable => 422u16,
+        EmailError.MissingVariable => 422u16,
+        EmailError.MalformedTemplate => 422u16,
+        EmailError.InvalidRecipient => 422u16,
+        EmailError.QuotaDenied => 429u16,
+        EmailError.Suppressed => 409u16,
+        EmailError.Storage => 503u16,
+        EmailError.Internal => 500u16,
+    }
+}

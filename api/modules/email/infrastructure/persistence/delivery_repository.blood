@@ -1,0 +1,34 @@
+namespace email;
+
+@derive(sql.Row)
+pub struct DeliveryRecord { pub id: str, pub workspace_id: str, pub recipient: str, pub subject: str, pub state: str, pub reservation_id: str }
+
+pub struct NewDelivery {
+    pub id: str,
+    pub workspace_id: str,
+    pub template_key: str,
+    pub recipient: str,
+    pub subject: str,
+    pub html_body: str,
+    pub text_body: str,
+    pub reservation_id: str,
+    pub idempotency_key: str,
+}
+
+pub fn find_delivery_by_key(workspace_id: str, idempotency_key: str) -> Option<DeliveryRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, workspace_id, recipient, subject, state, reservation_id FROM email.deliveries WHERE workspace_id = $workspace_id AND idempotency_key = $idempotency_key".query_opt<DeliveryRecord>()?
+}
+
+pub fn find_delivery(id: str) -> Option<DeliveryRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, workspace_id, recipient, subject, state, reservation_id FROM email.deliveries WHERE id = $id".query_opt<DeliveryRecord>()?
+}
+
+pub fn insert_delivery(d: NewDelivery) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO email.deliveries (id, workspace_id, template_key, recipient, subject, html_body, text_body, state, reservation_id, idempotency_key) VALUES (${d.id}, ${d.workspace_id}, ${d.template_key}, ${d.recipient}, ${d.subject}, ${d.html_body}, ${d.text_body}, 'queued', ${d.reservation_id}, ${d.idempotency_key})".exec()?
+}
+
+/// Moves a queued delivery to its final state exactly once; returns whether this call did it.
+pub fn settle_delivery(id: str, new_state: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE email.deliveries SET state = $new_state, sent_at = now() WHERE id = $id AND state = 'queued'".exec()?
+    changed == 1
+}

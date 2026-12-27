@@ -1,0 +1,60 @@
+namespace email;
+
+const MIGRATION_TEMPLATES: str = r#"
+CREATE SCHEMA IF NOT EXISTS email;
+CREATE TABLE email.templates (
+    id            text PRIMARY KEY,
+    workspace_id  text,
+    template_key  text NOT NULL,
+    subject_tpl   text NOT NULL CHECK (char_length(subject_tpl) <= 300),
+    html_tpl      text NOT NULL CHECK (char_length(html_tpl) <= 200000),
+    text_tpl      text NOT NULL CHECK (char_length(text_tpl) <= 200000),
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+-- NULL workspace_id is the system default; a workspace row overrides it for that key.
+CREATE UNIQUE INDEX templates_system_key ON email.templates (template_key) WHERE workspace_id IS NULL;
+CREATE UNIQUE INDEX templates_workspace_key ON email.templates (workspace_id, template_key) WHERE workspace_id IS NOT NULL;
+INSERT INTO email.templates (id, workspace_id, template_key, subject_tpl, html_tpl, text_tpl) VALUES
+ ('tpl-welcome', NULL, 'welcome', 'Welcome to {{workspace.name}}', '<p>Hi {{user.name}}, welcome to {{workspace.name}}.</p>', 'Hi {{user.name}}, welcome to {{workspace.name}}.'),
+ ('tpl-invitation', NULL, 'invitation', 'You are invited to {{workspace.name}}', '<p>{{user.name}} invited you to {{workspace.name}}.</p>', '{{user.name}} invited you to {{workspace.name}}.');
+"#
+
+const MIGRATION_DELIVERIES: str = r#"
+CREATE TABLE email.deliveries (
+    id               text PRIMARY KEY,
+    workspace_id     text NOT NULL,
+    template_key     text NOT NULL,
+    recipient        text NOT NULL,
+    subject          text NOT NULL,
+    html_body        text NOT NULL,
+    text_body        text NOT NULL,
+    state            text NOT NULL CHECK (state IN ('queued', 'sent', 'failed')),
+    reservation_id   text NOT NULL,
+    idempotency_key  text NOT NULL,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    sent_at          timestamptz
+);
+CREATE UNIQUE INDEX deliveries_idempotency_key ON email.deliveries (workspace_id, idempotency_key);
+CREATE INDEX deliveries_workspace_time_idx ON email.deliveries (workspace_id, created_at DESC);
+"#
+
+const MIGRATION_PROVIDERS: str = r#"
+CREATE TABLE email.provider_configs (
+    id             text PRIMARY KEY,
+    workspace_id   text NOT NULL,
+    provider_kind  text NOT NULL CHECK (provider_kind IN ('postmark', 'cloudflare', 'smtp', 'http')),
+    from_address   text NOT NULL,
+    sealed_secret  text NOT NULL,
+    enabled        boolean NOT NULL DEFAULT true,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX provider_configs_workspace_key ON email.provider_configs (workspace_id) WHERE enabled;
+"#
+
+pub fn email_migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 2026122714, name: "email_create_templates", up: MIGRATION_TEMPLATES.clone() },
+        sql.Migration { version: 2026122715, name: "email_create_deliveries", up: MIGRATION_DELIVERIES.clone() },
+        sql.Migration { version: 2026122716, name: "email_create_provider_configs", up: MIGRATION_PROVIDERS.clone() },
+    ]
+}

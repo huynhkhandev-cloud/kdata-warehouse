@@ -19,5 +19,7 @@ pub fn all_migrations() -> Vec<sql.Migration> {
     for m in move audit_set { all.push(move m) }
     let outbox_set = outbox.outbox_migrations()
     for m in move outbox_set { all.push(move m) }
+    let email_set = email.email_migrations()
+    for m in move email_set { all.push(move m) }
     all
 }

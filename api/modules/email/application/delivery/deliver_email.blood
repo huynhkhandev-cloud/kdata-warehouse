@@ -1,0 +1,34 @@
+namespace email;
+
+/// A delivery channel. Real providers (Postmark, Cloudflare, SMTP, generic HTTP) are separate
+/// adapters behind this seam; none is implemented yet, so the only one is the in-process
+/// recorder used for development and tests, which "sends" by marking the delivery sent.
+@derive(Copy, Eq, Show)
+pub enum ProviderResult { Accepted, TransientFailure, PermanentFailure }
+
+fn deliver_in_transaction(delivery_id: str, result: ProviderResult) -> outbox.JobOutcome needs { sql.Db, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    let found = find_delivery(delivery_id)?
+    let .Some(delivery) = found else { return outbox.JobOutcome.PermanentFailure }
+    match result {
+        ProviderResult.Accepted => {
+            // Only the call that moves queued to sent commits quota, so a repeated job cannot double count.
+            if settle_delivery(delivery_id, "sent")? {
+                quotas.commit_reservation(delivery.reservation_id.clone(), delivery.workspace_id.clone(), EMAIL_QUOTA_DIMENSION, 1) catch { _ => { std.sys.Stdio.eprintln("email: quota settlement failed, will retry"); return outbox.JobOutcome.RetryLater } }
+            }
+            outbox.JobOutcome.Succeeded
+        },
+        ProviderResult.TransientFailure => outbox.JobOutcome.RetryLater,
+        ProviderResult.PermanentFailure => {
+            if settle_delivery(delivery_id, "failed")? {
+                quotas.release_reservation(delivery.reservation_id.clone(), delivery.workspace_id.clone(), EMAIL_QUOTA_DIMENSION) catch { _ => { std.sys.Stdio.eprintln("email: quota settlement failed, will retry"); return outbox.JobOutcome.RetryLater } }
+            }
+            outbox.JobOutcome.PermanentFailure
+        },
+    }
+}
+
+/// Settles one delivery after the provider answered. A permanent failure releases the reserved
+/// quota so the tenant is not charged for mail that was never accepted.
+pub fn settle_delivery_result(delivery_id: str, result: ProviderResult) -> outbox.JobOutcome needs { sql.Db, std.sys.Random, std.sys.Stdio } {
+    try { deliver_in_transaction(delivery_id, result)? } catch { _ => { std.sys.Stdio.eprintln("email: delivery settlement failed, will retry"); outbox.JobOutcome.RetryLater } }
+}

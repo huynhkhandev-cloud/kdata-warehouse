@@ -1,0 +1,16 @@
+namespace email;
+
+fn recipient_fault(raw: str) -> RecipientFault {
+    try { let _ = normalize_recipient(raw)?; RecipientFault.Empty } catch { e => e }
+}
+
+test "recipients are trimmed and lower-cased" {
+    assert normalize_recipient("  Ada@Example.COM ")? == "ada@example.com"
+}
+
+test "malformed recipients and header injection attempts are refused" {
+    assert recipient_fault("") == RecipientFault.Empty
+    assert recipient_fault("no-at-sign") == RecipientFault.Malformed
+    assert recipient_fault("a@b") == RecipientFault.Malformed
+    assert recipient_fault("a@b.com\nBcc: x@y.com") == RecipientFault.Malformed
+}

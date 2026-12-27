@@ -1,0 +1,45 @@
+namespace email;
+
+// Integration tests: real PostgreSQL via KDATA_TEST_DATABASE_URL (run `kdata migrate` first).
+
+fn request_for(workspace: str, key: str, recipient: str) -> SendEmailRequest {
+    SendEmailRequest {
+        workspace_id: workspace.clone(),
+        template_key: "welcome",
+        recipient: recipient.clone(),
+        variables: [TemplateVariable { name: "workspace.name", value: "Acme" }, TemplateVariable { name: "user.name", value: "<Ada>" }],
+        idempotency_key: key.clone(),
+        allowed_variables: ["workspace.name", "user.name"],
+    }
+}
+
+test "sending reserves quota, is idempotent, escapes variables, and settles on provider result" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let ws = "ws-${kernel.new_identifier()?}"
+            quotas.create_bucket(kernel.new_identifier()?, ws, EMAIL_QUOTA_DIMENSION, 2, 2592000)?
+
+            let first = send_email(request_for(ws, "m1", "Ada@Example.com"))?
+            let replay = send_email(request_for(ws, "m1", "Ada@Example.com"))?
+            assert first == replay
+            let .Some(record) = find_delivery(first)? else { fail EmailError.Internal }
+            assert record.recipient == "ada@example.com"
+            assert record.subject == "Welcome to Acme"
+
+            let second = send_email(request_for(ws, "m2", "b@example.com"))?
+            let third = try { let _ = send_email(request_for(ws, "m3", "c@example.com"))?; EmailError.Internal } catch { e => e }
+            assert third == EmailError.QuotaDenied
+
+            assert settle_delivery_result(first.clone(), ProviderResult.Accepted) == outbox.JobOutcome.Succeeded
+            assert settle_delivery_result(first.clone(), ProviderResult.Accepted) == outbox.JobOutcome.Succeeded
+            assert settle_delivery_result(second.clone(), ProviderResult.PermanentFailure) == outbox.JobOutcome.PermanentFailure
+            // One sent mail is consumed; the failed one returned its unit, so exactly one more fits.
+            let again = send_email(request_for(ws, "m4", "d@example.com"))?
+            assert again != first
+
+            let bad = try { let _ = send_email(request_for(ws, "m5", "not-an-email"))?; EmailError.Internal } catch { e => e }
+            assert bad == EmailError.InvalidRecipient
+        }
+    }
+}

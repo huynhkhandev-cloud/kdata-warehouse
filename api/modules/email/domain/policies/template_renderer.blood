@@ -1,0 +1,46 @@
+namespace email;
+
+pub struct TemplateVariable { pub name: str, pub value: str }
+
+/// Escapes text for an HTML body so a variable can never inject markup.
+pub fn escape_html(text: str) -> str {
+    let step1 = std.text.replace(text, "&", "&amp;")
+    let step2 = std.text.replace(step1, "<", "&lt;")
+    let step3 = std.text.replace(step2, ">", "&gt;")
+    let step4 = std.text.replace(step3, "\"", "&quot;")
+    std.text.replace(step4, "'", "&#39;")
+}
+
+fn lookup(variables: Vec<TemplateVariable>, name: str) -> Option<str> {
+    for v in variables { if v.name == name { return .Some(v.value.clone()) } }
+    .None
+}
+
+/// Renders a logic-less template: only `{{name}}` substitutions, no expressions or includes.
+/// Every placeholder must be in `allowed` (the category's registry) and have a value;
+/// values are escaped when `html` is true.
+pub fn render_template(template: str, variables: Vec<TemplateVariable>, allowed: Vec<str>, html: bool) -> str fails { EmailError } {
+    let pieces = std.text.split(template, "{{")
+    let out = pieces[0].clone()
+    let first = true
+    for piece in pieces {
+        if first { first = false; continue }
+        let halves = std.text.split(piece, "}}")
+        if halves.len() < 2 { fail EmailError.MalformedTemplate }
+        let name = halves[0].trim()
+        let known = false
+        for a in allowed { if a == name { known = true } }
+        if !known { fail EmailError.UnknownVariable }
+        let value = lookup(variables, name.clone())
+        let .Some(text) = value else { fail EmailError.MissingVariable }
+        if html { out.push(escape_html(text)) } else { out.push(text) }
+        // Anything after the first `}}` is literal text; later `}}` without `{{` stay as written.
+        let index = 1
+        while index < halves.len() {
+            if index > 1 { out.push("}}") }
+            out.push(halves[index].clone())
+            index = index + 1
+        }
+    }
+    out
+}

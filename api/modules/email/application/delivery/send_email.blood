@@ -1,0 +1,64 @@
+namespace email;
+
+pub const EMAIL_QUOTA_DIMENSION: str = "email.send:monthly_accepted"
+pub const DELIVERY_JOB_KIND: str = "email.deliver"
+
+pub struct SendEmailRequest {
+    pub workspace_id: str,
+    pub template_key: str,
+    pub recipient: str,
+    pub variables: Vec<TemplateVariable>,
+    pub idempotency_key: str,
+    pub allowed_variables: Vec<str>,
+}
+
+/// Accepts an email for delivery: validates the recipient, renders the effective template,
+/// reserves one unit of the workspace's monthly email quota, stores the delivery, and enqueues
+/// a background job, all in one transaction. Replaying the same idempotency key returns the
+/// first delivery id and consumes no extra quota. Returns the delivery id.
+fn accept_in_transaction(request: SendEmailRequest, recipient: str) -> str needs { sql.Db, std.sys.Random } fails { EmailError, sql.Error } {
+    if find_delivery_by_key(request.workspace_id, request.idempotency_key)? is .Some(existing) { return existing.id.clone() }
+    let found = find_effective_template(request.workspace_id, request.template_key)?
+    let .Some(template) = found else { fail EmailError.TemplateNotFound }
+    let subject = render_template(template.subject_tpl, request.variables.clone(), request.allowed_variables.clone(), false)?
+    let html = render_template(template.html_tpl, request.variables.clone(), request.allowed_variables.clone(), true)?
+    let text = render_template(template.text_tpl, request.variables.clone(), request.allowed_variables.clone(), false)?
+
+    let reserved = quotas.reserve_quota(quotas.ReservationRequest {
+        workspace_id: request.workspace_id.clone(),
+        dimension_key: EMAIL_QUOTA_DIMENSION,
+        amount: 1,
+        idempotency_key: "email:${request.idempotency_key}",
+        feature_entitled: true,
+        subscription_active: true,
+        warning_percent: 80,
+    }) catch { _ => fail EmailError.Storage }
+    let .Some(reservation_id) = reserved.reservation_id else { fail EmailError.QuotaDenied }
+
+    let id = kernel.new_identifier() catch { _ => fail EmailError.Internal }
+    insert_delivery(NewDelivery {
+        id: id.clone(), workspace_id: request.workspace_id.clone(), template_key: request.template_key.clone(),
+        recipient: recipient.clone(), subject: subject, html_body: html, text_body: text,
+        reservation_id: reservation_id, idempotency_key: request.idempotency_key.clone(),
+    })?
+    let _ = outbox.enqueue_job(DELIVERY_JOB_KIND, id.clone(), id.clone()) catch { _ => fail EmailError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: "system", workspace_id: request.workspace_id.clone(), action: "email.accepted", target: id.clone(), detail: request.template_key.clone() }) catch { _ => fail EmailError.Storage }
+    id
+}
+
+pub fn send_email(request: SendEmailRequest) -> str needs { sql.Db, std.sys.Random } fails { EmailError } {
+    let recipient = normalize_recipient(request.recipient.clone()) catch { _ => fail EmailError.InvalidRecipient }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> str {
+            provide { sql.InTx(tx.id()) } { accept_in_transaction(request.clone(), recipient.clone())? }
+        })?
+    } catch {
+        EmailError.TemplateNotFound => fail EmailError.TemplateNotFound,
+        EmailError.UnknownVariable => fail EmailError.UnknownVariable,
+        EmailError.MissingVariable => fail EmailError.MissingVariable,
+        EmailError.MalformedTemplate => fail EmailError.MalformedTemplate,
+        EmailError.QuotaDenied => fail EmailError.QuotaDenied,
+        EmailError.Internal => fail EmailError.Internal,
+        _ => fail EmailError.Storage,
+    }
+}
