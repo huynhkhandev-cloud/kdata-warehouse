@@ -15,6 +15,28 @@ CREATE TABLE data_sources.sources (
 CREATE UNIQUE INDEX sources_workspace_name_key ON data_sources.sources (workspace_id, name);
 "#
 
+const MIGRATION_IMPORTS: str = r#"
+CREATE TABLE data_sources.imports (
+    id              text PRIMARY KEY,
+    workspace_id    text NOT NULL,
+    actor_id        text NOT NULL,
+    source_id       text NOT NULL,
+    dataset_id      text NOT NULL,
+    idempotency_key text NOT NULL,
+    state           text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'done', 'failed')),
+    rows_loaded     bigint NOT NULL DEFAULT 0,
+    error_code      text NOT NULL DEFAULT '',
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX imports_key ON data_sources.imports (workspace_id, idempotency_key);
+"#
+
 pub fn data_source_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026122717, name: "data_sources_create_sources", up: MIGRATION_SOURCES.clone() }]
+}
+
+/// Kept apart from the first set because the registry applies sets in order and versions must
+/// only ever increase across the whole list.
+pub fn data_source_import_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122728, name: "data_sources_create_imports", up: MIGRATION_IMPORTS.clone() }]
 }

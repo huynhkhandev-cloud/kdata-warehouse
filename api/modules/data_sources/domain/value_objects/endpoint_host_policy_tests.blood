@@ -1,0 +1,24 @@
+namespace data_sources;
+
+test "hosts are extracted from https urls" {
+    assert endpoint_host("https://API.Example.com:8443/v1/rows?x=1") == "api.example.com"
+    assert endpoint_host("http://example.com") == ""
+}
+
+test "private, loopback, metadata and local names are refused" {
+    assert !endpoint_is_fetchable("https://127.0.0.1/x")
+    assert !endpoint_is_fetchable("https://10.1.2.3/x")
+    assert !endpoint_is_fetchable("https://192.168.0.5/x")
+    assert !endpoint_is_fetchable("https://172.20.0.1/x")
+    assert !endpoint_is_fetchable("https://169.254.169.254/latest/meta-data")
+    assert !endpoint_is_fetchable("https://localhost/x")
+    assert !endpoint_is_fetchable("https://db.internal/x")
+    assert !endpoint_is_fetchable("https://[::1]/x")
+    assert !endpoint_is_fetchable("https://intranet/x")
+}
+
+test "public names and addresses are allowed" {
+    assert endpoint_is_fetchable("https://api.example.com/data")
+    assert endpoint_is_fetchable("https://8.8.8.8/data")
+    assert endpoint_is_fetchable("https://172.32.0.1/data")
+}

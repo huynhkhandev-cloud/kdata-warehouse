@@ -1,0 +1,26 @@
+namespace data_sources;
+
+@derive(sql.Row)
+pub struct ImportRecord { pub id: str, pub workspace_id: str, pub actor_id: str, pub source_id: str, pub dataset_id: str, pub state: str, pub rows_loaded: i64, pub error_code: str }
+
+/// Returns the id of the import for this key: the existing one on a retry, else the new one.
+pub fn insert_import(id: str, workspace_id: str, actor_id: str, source_id: str, dataset_id: str, key: str) -> str needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO data_sources.imports (id, workspace_id, actor_id, source_id, dataset_id, idempotency_key) VALUES ($id, $workspace_id, $actor_id, $source_id, $dataset_id, $key) ON CONFLICT (workspace_id, idempotency_key) DO NOTHING".exec()?
+    sql"SELECT id FROM data_sources.imports WHERE workspace_id = $workspace_id AND idempotency_key = $key".scalar<str>()?
+}
+
+pub fn find_import(id: str) -> Option<ImportRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, workspace_id, actor_id, source_id, dataset_id, state, rows_loaded, error_code FROM data_sources.imports WHERE id = $id".query_opt<ImportRecord>()?
+}
+
+pub fn finish_import(id: str, rows_loaded: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE data_sources.imports SET state = 'done', rows_loaded = $rows_loaded WHERE id = $id AND state = 'queued'".exec()?
+}
+
+pub fn fail_import(id: str, error_code: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE data_sources.imports SET state = 'failed', error_code = $error_code WHERE id = $id AND state = 'queued'".exec()?
+}
+
+pub fn find_source(workspace_id: str, id: str) -> Option<SourceRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, kind, endpoint, status FROM data_sources.sources WHERE workspace_id = $workspace_id AND id = $id".query_opt<SourceRecord>()?
+}

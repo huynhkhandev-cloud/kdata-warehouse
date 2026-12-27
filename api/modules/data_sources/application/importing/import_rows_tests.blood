@@ -1,0 +1,71 @@
+namespace data_sources;
+
+// Integration test: real PostgreSQL via KDATA_TEST_DATABASE_URL; the remote source is a stub.
+
+const GOOD_BODY: str = r#"{"rows":[["a","1"],["b","2"]]}"#
+const WRONG_SHAPE: str = r#"{"rows":[["a","not-a-number"]]}"#
+
+test "an http_json source is fetched by the worker and its rows land in the dataset" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Imp", "imp-${tag}")?
+            let key = [7u8; 32]
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }, catalog.ColumnSpec { name: "n", type_name: "integer", sensitive: false }]
+            let ds = catalog.define_dataset(ws.clone(), owner.clone(), "remote", "", cols)?
+            let src = register_data_source(key, ws.clone(), owner.clone(), "feed", "http_json", "https://data.example.com/rows", "token-placeholder")?
+
+            let id = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "i1")?
+            assert request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "i1")? == id
+            assert read_import(ws.clone(), owner.clone(), id.clone())?.state == "queued"
+
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_get("/rows", 200, GOOD_BODY)
+                assert run_import(key, id.clone()) == outbox.JobOutcome.Succeeded
+            }
+            let done = read_import(ws.clone(), owner.clone(), id.clone())?
+            assert done.state == "done"
+            assert done.rows_loaded == 2
+            assert warehouse.read_dataset_rows(ws.clone(), owner.clone(), ds.clone(), 10)?.len() == 2
+
+            let bad = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "i2")?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_get("/rows", 200, WRONG_SHAPE)
+                assert run_import(key, bad.clone()) == outbox.JobOutcome.PermanentFailure
+            }
+            assert read_import(ws.clone(), owner.clone(), bad.clone())?.state == "failed"
+            assert warehouse.read_dataset_rows(ws.clone(), owner.clone(), ds.clone(), 10)?.len() == 2
+
+            let down = request_import(ws.clone(), owner.clone(), src.clone(), ds.clone(), "i3")?
+            provide { http.Client.Stub(.empty()) } {
+                http.ClientStubCtrl.on_get("/rows", 503, "")
+                assert run_import(key, down.clone()) == outbox.JobOutcome.RetryLater
+            }
+            assert read_import(ws.clone(), owner.clone(), down.clone())?.state == "queued"
+        }
+    }
+}
+
+test "imports refuse private endpoints, non-http sources and outsiders" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Imp", "imq-${tag}")?
+            let key = [7u8; 32]
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "name", type_name: "text", sensitive: false }]
+            let ds = catalog.define_dataset(ws.clone(), owner.clone(), "d", "", cols)?
+            let private = register_data_source(key, ws.clone(), owner.clone(), "internal", "http_json", "https://10.0.0.5/rows", "")?
+            let csv = register_data_source(key, ws.clone(), owner.clone(), "file", "csv", "file.csv", "")?
+            let blocked = try { let _ = request_import(ws.clone(), owner.clone(), private, ds.clone(), "p1")?; DataSourceError.Internal } catch { e => e }
+            assert blocked == DataSourceError.InvalidEndpoint
+            let wrong_kind = try { let _ = request_import(ws.clone(), owner.clone(), csv, ds.clone(), "p2")?; DataSourceError.Internal } catch { e => e }
+            assert wrong_kind == DataSourceError.InvalidKind
+            let outsider = try { let _ = request_import(ws.clone(), "nobody", "x", ds.clone(), "p3")?; DataSourceError.Internal } catch { e => e }
+            assert outsider == DataSourceError.NotFound
+        }
+    }
+}

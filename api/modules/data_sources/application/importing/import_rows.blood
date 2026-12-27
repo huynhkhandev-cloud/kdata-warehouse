@@ -1,0 +1,102 @@
+namespace data_sources;
+
+pub const IMPORT_JOB_KIND: str = "data_source.import"
+pub const MAX_IMPORT_RESPONSE_BYTES: u64 = 1048576u64
+
+/// The body an `http_json` source must return: {"rows": [["cell", ...], ...]}, cells as text, in
+/// the dataset's column order. This shape is this project's own convention [A], not a standard.
+@derive(std.Json)
+pub struct ImportPayload { pub rows: Vec<Vec<str>> }
+
+fn authorize_edit(workspace_id: str, actor_id: str) -> () needs { sql.Db } fails { DataSourceError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail DataSourceError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DataSourceError.NotFound,
+        _ => fail DataSourceError.Storage,
+    }
+}
+
+/// Accepts an import request quickly and queues it; a worker does the fetch because HTTP handlers
+/// cannot use the outbound client. The same Idempotency-Key returns the same import.
+pub fn request_import(workspace_id: str, actor_id: str, source_id: str, dataset_id: str, idempotency_key: str) -> str needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    authorize_edit(workspace_id.clone(), actor_id.clone())?
+    if idempotency_key.trim().len() == 0 { fail DataSourceError.InvalidName }
+    let found = find_source(workspace_id.clone(), source_id.clone()) catch { _ => fail DataSourceError.Storage }
+    let .Some(source) = found else { fail DataSourceError.NotFound }
+    if source.kind != "http_json" || source.status != "active" { fail DataSourceError.InvalidKind }
+    if !endpoint_is_fetchable(source.endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
+    let id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
+    let stored = insert_import(id, workspace_id, actor_id, source_id, dataset_id, idempotency_key) catch { _ => fail DataSourceError.Storage }
+    let _ = outbox.enqueue_job(IMPORT_JOB_KIND, stored.clone(), stored.clone()) catch { _ => fail DataSourceError.Storage }
+    stored
+}
+
+pub fn read_import(workspace_id: str, actor_id: str, import_id: str) -> ImportRecord needs { sql.Db } fails { DataSourceError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail DataSourceError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DataSourceError.NotFound,
+        _ => fail DataSourceError.Storage,
+    }
+    let found = find_import(import_id) catch { _ => fail DataSourceError.Storage }
+    let .Some(record) = found else { fail DataSourceError.NotFound }
+    if record.workspace_id != workspace_id { fail DataSourceError.NotFound }
+    record
+}
+
+fn fetch_rows(master_key: [u8], workspace_id: str, source: SourceRecord) -> Vec<warehouse.RowInput> needs { sql.Db, http.Client } fails { DataSourceError } {
+    if !endpoint_is_fetchable(source.endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
+    let sealed = find_sealed_secret(workspace_id.clone(), source.id.clone()) catch { _ => fail DataSourceError.Storage }
+    let .Some(sealed_secret) = sealed else { fail DataSourceError.NotFound }
+    let token = kernel.open_secret(master_key, "${workspace_id}|${source.id}", sealed_secret) catch { _ => fail DataSourceError.Internal }
+    let base = http.ClientRequest.get(source.endpoint.clone()).with_max_response_bytes(MAX_IMPORT_RESPONSE_BYTES)
+    let request = try {
+        if token.len() > 0 { base.with_bearer(token)? } else { base }
+    } catch {
+        http.InvalidHeader.EmptyName => fail DataSourceError.Internal,
+        http.InvalidHeader.BadNameByte { .. } => fail DataSourceError.Internal,
+        http.InvalidHeader.BadValueByte { .. } => fail DataSourceError.Internal,
+        http.InvalidHeader.EmptyBearerToken => fail DataSourceError.Internal,
+    }
+    let response = try { http.Client.execute(request)? } catch {
+        http.ClientError.Request { .. } => fail DataSourceError.FetchFailed,
+        http.ClientError.Response { .. } => fail DataSourceError.FetchFailed,
+    }
+    if response.status < 200u16 || response.status >= 300u16 { fail DataSourceError.FetchFailed }
+    let payload = try { response.json<ImportPayload>()? } catch { _ => fail DataSourceError.BadPayload }
+    let rows: Vec<warehouse.RowInput> = []
+    for r in payload.rows { rows.push(warehouse.RowInput { cells: r.clone() }) }
+    rows
+}
+
+fn outcome_for(e: DataSourceError) -> outbox.JobOutcome {
+    match e {
+        DataSourceError.FetchFailed => outbox.JobOutcome.RetryLater,
+        DataSourceError.Storage => outbox.JobOutcome.RetryLater,
+        _ => outbox.JobOutcome.PermanentFailure,
+    }
+}
+
+/// Worker entry. Fetches the source, then loads every row into the dataset in one transaction as
+/// the requesting member (their permissions are checked again). Transient failures retry;
+/// permanent ones are recorded on the import. A finished import is left alone.
+pub fn run_import(master_key: [u8], import_id: str) -> outbox.JobOutcome needs { sql.Db, std.sys.Random, http.Client } {
+    let found = find_import(import_id.clone()) ?? .None
+    let .Some(record) = found else { return outbox.JobOutcome.PermanentFailure }
+    if record.state != "queued" { return outbox.JobOutcome.Succeeded }
+    try {
+        let source_found = find_source(record.workspace_id.clone(), record.source_id.clone()) catch { _ => fail DataSourceError.Storage }
+        let .Some(source) = source_found else { fail DataSourceError.NotFound }
+        let rows = fetch_rows(master_key, record.workspace_id.clone(), source)?
+        let loaded = warehouse.load_rows(record.workspace_id.clone(), record.actor_id.clone(), record.dataset_id.clone(), rows) catch { _ => fail DataSourceError.BadPayload }
+        finish_import(record.id.clone(), loaded.to_i64()) catch { _ => fail DataSourceError.Storage }
+        outbox.JobOutcome.Succeeded
+    } catch {
+        e => {
+            let outcome = outcome_for(e)
+            if outcome == outbox.JobOutcome.PermanentFailure {
+                let _ = fail_import(record.id.clone(), "${e}") ?? ()
+            }
+            outcome
+        }
+    }
+}

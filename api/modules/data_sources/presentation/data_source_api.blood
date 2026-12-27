@@ -10,15 +10,25 @@ pub struct SourceBody { pub id: str, pub name: str, pub kind: str, pub endpoint:
 pub struct SourceListBody { pub data_sources: Vec<SourceBody> }
 
 @derive(std.Json)
+pub struct ImportRequestBody { pub dataset_id: str }
+
+@derive(std.Json)
+pub struct ImportStatusBody { pub id: str, pub state: str, pub rows_loaded: i64, pub error_code: str }
+
+@derive(std.Json)
 pub struct SourceCreatedBody { pub id: str }
 
 /// Route ids 500-599 belong to data sources.
 pub const ROUTE_REGISTER_SOURCE: u32 = 500u32
 pub const ROUTE_LIST_SOURCES: u32 = 501u32
+pub const ROUTE_REQUEST_IMPORT: u32 = 502u32
+pub const ROUTE_READ_IMPORT: u32 = 503u32
 
 pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/data-sources", ROUTE_REGISTER_SOURCE)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources", ROUTE_LIST_SOURCES)?
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_REQUEST_IMPORT)?
+    b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports/{import}", ROUTE_READ_IMPORT)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 500u32 && route_id < 600u32 }
@@ -41,6 +51,18 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
             let items: Vec<SourceBody> = []
             for r in rows { items.push(SourceBody { id: r.id.clone(), name: r.name.clone(), kind: r.kind.clone(), endpoint: r.endpoint.clone(), status: r.status.clone() }) }
             http.Response.json(200u16, SourceListBody { data_sources: items })
+        },
+        ROUTE_REQUEST_IMPORT => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let .Some(key) = req.header("idempotency-key") else { return error_response(DataSourceError.InvalidName) }
+            let body = try { req.json<ImportRequestBody>()? } catch { http.Answered { answer } => return answer }
+            let id = try { request_import(workspace_id, caller.user_id, source_id, body.dataset_id, key)? } catch { e => return error_response(e) }
+            http.Response.json(202u16, SourceCreatedBody { id: id })
+        },
+        ROUTE_READ_IMPORT => {
+            let .Some(import_id) = req.param(2) else { return error_response(DataSourceError.NotFound) }
+            let r = try { read_import(workspace_id, caller.user_id, import_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, ImportStatusBody { id: r.id.clone(), state: r.state.clone(), rows_loaded: r.rows_loaded, error_code: r.error_code.clone() })
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }
