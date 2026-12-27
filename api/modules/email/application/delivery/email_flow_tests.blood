@@ -46,6 +46,9 @@ test "sending reserves quota, is idempotent, escapes variables, and settles on p
             for d in listed { if d.state == "sent" { sent_count = sent_count + 1 } }
             assert sent_count == 1
             assert list_deliveries("ws-other")?.len() == 0
+            let page = list_deliveries_page(ws.clone(), 1, 1)?
+            assert page.len() == 1 && page[0].id == listed[1].id
+            assert list_deliveries_page(ws.clone(), 5, 3)?.len() == 0
 
             let bad = try { let _ = send_email(request_for(ws, "m5", "not-an-email"))?; EmailError.Internal } catch { e => e }
             assert bad == EmailError.InvalidRecipient

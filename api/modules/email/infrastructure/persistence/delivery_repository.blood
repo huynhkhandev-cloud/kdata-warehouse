@@ -40,3 +40,8 @@ pub struct DeliverySummary { pub id: str, pub recipient: str, pub subject: str, 
 pub fn list_deliveries(workspace_id: str) -> Vec<DeliverySummary> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, recipient, subject, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at FROM email.deliveries WHERE workspace_id = $workspace_id ORDER BY email.deliveries.created_at DESC LIMIT 50".query_as<DeliverySummary>()?
 }
+
+/// One page of deliveries, newest first, starting `offset` deliveries in. Bodies are never listed.
+pub fn list_deliveries_page(workspace_id: str, limit: i64, offset: i64) -> Vec<DeliverySummary> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, recipient, subject, state, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at FROM email.deliveries WHERE workspace_id = $workspace_id ORDER BY email.deliveries.created_at DESC LIMIT $limit OFFSET $offset".query_as<DeliverySummary>()?
+}

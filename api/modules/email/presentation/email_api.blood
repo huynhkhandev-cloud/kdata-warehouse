@@ -6,6 +6,9 @@ pub struct VariableBody { pub name: str, pub value: str }
 @derive(std.Json)
 pub struct SendEmailBody { pub template_key: str, pub recipient: str, pub variables: Vec<VariableBody> }
 
+@derive(http.Query)
+pub struct DeliveriesQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
+
 @derive(std.Json)
 pub struct ConfigureProviderBody { pub from_address: str, pub server_token: str }
 
@@ -94,7 +97,14 @@ pub fn handle_email_request(req: http.Request, master_key: [u8]) -> http.Respons
         return http.Response.json(200u16, TemplateBody { subject: tpl.subject_tpl.clone(), html: tpl.html_tpl.clone(), text: tpl.text_tpl.clone() })
     }
     if req.route_id() == ROUTE_LIST_DELIVERIES {
-        let rows = try { list_workspace_deliveries(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+        let raw = std.text.from_utf8_lossy(req.query())
+        let q = try { http.parse_query<DeliveriesQuery>(raw)? } catch {
+            http.QueryError.MalformedQuery { .. } => return http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers"),
+            http.QueryError.MissingField { .. } => return http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers"),
+            http.QueryError.DuplicateField { .. } => return http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers"),
+            http.QueryError.InvalidField { .. } => return http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers"),
+        }
+        let rows = try { list_workspace_deliveries_page(workspace_id, caller.user_id, q.limit, q.offset)? } catch { e => return error_response(e) }
         let items: Vec<DeliveryLine> = []
         for r in rows { items.push(DeliveryLine { id: r.id.clone(), recipient: r.recipient.clone(), subject: r.subject.clone(), state: r.state.clone(), created_at: r.created_at.clone() }) }
         return http.Response.json(200u16, DeliveryListBody { deliveries: items })
