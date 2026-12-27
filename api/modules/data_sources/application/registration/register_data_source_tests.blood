@@ -27,3 +27,31 @@ test "sources are registered by editors, sealed at rest, and hidden from outside
         }
     }
 }
+
+test "a source's credential can be rotated by editors and the old sealed value is replaced" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Rot", "rot-${tag}")?
+            let other = workspaces.create_workspace(owner.clone(), "Rot2", "rot2-${tag}")?
+            let key = [7u8; 32]
+            let src = register_data_source(key, ws.clone(), owner.clone(), "feed", "http_json", "https://data.example.com/rows", "first-token")?
+            let before = find_sealed_secret(ws.clone(), src.clone())? ?? ""
+            rotate_source_secret(key, ws.clone(), owner.clone(), src.clone(), "second-token")?
+            let after = find_sealed_secret(ws.clone(), src.clone())? ?? ""
+            assert before.len() > 0 && after.len() > 0 && before != after
+            let opened = kernel.open_secret(key, "${ws}|${src}", after)?
+            assert opened == "second-token"
+            let blank = try { rotate_source_secret(key, ws.clone(), owner.clone(), src.clone(), "  ")?; DataSourceError.Internal } catch { e => e }
+            assert blank == DataSourceError.InvalidEndpoint
+            let foreign = try { rotate_source_secret(key, other.clone(), owner.clone(), src.clone(), "x")?; DataSourceError.Internal } catch { e => e }
+            assert foreign == DataSourceError.NotFound
+            let _ = disable_data_source(ws.clone(), owner.clone(), src.clone())?
+            let off = try { rotate_source_secret(key, ws.clone(), owner.clone(), src.clone(), "x")?; DataSourceError.Internal } catch { e => e }
+            assert off == DataSourceError.NotFound
+        }
+    }
+}
+
