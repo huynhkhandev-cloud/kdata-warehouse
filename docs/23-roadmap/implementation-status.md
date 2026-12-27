@@ -1,0 +1,26 @@
+# Implementation Status
+
+What exists in the repository, verified by running the commands in [development.md](../development.md). Everything not listed here is design only; the design docs do not imply implementation.
+
+## Verified toolchain facts
+
+Blood 0.0.22 (pre-alpha, unaudited crypto/TLS per its own docs) is installed locally; `blood check`, `blood lint`, `blood test` work on this repository **[V: executed]**. Not yet verified: HTTP server framework, PostgreSQL access from application code, migrations, background workers (spikes S1–S10 in [Blood feasibility](../13-backend/blood-feasibility.md)). Backend implementation beyond pure domain logic is blocked on those spikes; see the blocker list below.
+
+## Implemented
+
+| Area | What | Tests |
+|---|---|---|
+| `api/modules/workspaces` | ownership slot counting by status and the limit decision (default 3, soft-deleted frees a slot, membership never counted) | 7 Blood tests |
+| `api/modules/quotas` | bucket reserve/commit/release arithmetic with no over-commit; seven-outcome decision policy; independent buckets; HTTP mapping | 16 Blood tests |
+| `app` | feature-folder shell; `usage-management` quota-denial parsing and notice | 3 Vitest tests |
+| `platform` | feature-folder shell; plan version lifecycle rules | 2 Vitest tests |
+| Tooling | Prettier, oxlint, TypeScript, Husky hooks, commitlint, secret scan, docs link check, CI workflows | hooks exercised locally |
+
+## Not implemented (blocked or not started)
+
+Identity and sessions, persistence (PostgreSQL repositories, migrations), HTTP API, outbox and queue, entitlement resolver and snapshots, usage ledger, subscriptions and SePay, email providers and templates, connectors, ingestion, pipelines, warehouse layers, catalog, semantic layer, dashboards, AI features, platform consoles beyond the shell, integration tests.
+
+## Blockers needing a decision
+
+1. **Backend I/O in Blood.** Blood has a PostgreSQL wire client package (`pg`) and an `http` package, but their production suitability is unverified. The next step is spikes S1–S3 and S5 with a go/no-go before writing repositories.
+2. **Scope.** The full 25-domain platform is not achievable in one session; build by vertical slice in the order in the [roadmap](implementation-roadmap.md).
