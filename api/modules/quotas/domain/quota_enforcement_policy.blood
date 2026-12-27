@@ -1,0 +1,28 @@
+namespace quotas;
+
+/// Percent-used level at which a warning decision is returned. Product configuration
+/// supplies the real thresholds; this is the policy default for the first warning.
+pub const DEFAULT_WARNING_PERCENT: i64 = 80
+
+/// Facts gathered by the gate for one dimension of one workspace.
+@derive(Copy, Eq)
+pub struct QuotaCheckInput {
+    pub infrastructure_available: bool,
+    pub subscription_active: bool,
+    pub feature_entitled: bool,
+    pub bucket: QuotaBucket,
+    pub amount: i64,
+    pub warning_percent: i64,
+}
+
+/// Decides one dimension. Only the facts for this dimension are inspected, so an
+/// exhausted bucket elsewhere can never change this result.
+/// Order matters: infrastructure, subscription state, entitlement, then quota.
+pub fn evaluate_quota(input: QuotaCheckInput) -> QuotaDecision {
+    if !input.infrastructure_available { return QuotaDecision.TemporarilyUnavailable }
+    if !input.subscription_active { return QuotaDecision.SubscriptionInactive }
+    if !input.feature_entitled { return QuotaDecision.FeatureNotEntitled }
+    let (after, outcome) = try_reserve(input.bucket, input.amount)
+    if outcome == ReserveOutcome.Insufficient { return QuotaDecision.QuotaExhausted }
+    if percent_used(after) >= input.warning_percent { QuotaDecision.AllowedWithWarning } else { QuotaDecision.Allowed }
+}

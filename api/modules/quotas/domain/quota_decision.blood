@@ -1,0 +1,39 @@
+namespace quotas;
+
+/// The seven outcomes of an entitlement or quota check
+/// (docs/26-saas-commercial/02-policies/quota-enforcement-policy.md).
+@derive(Copy, Eq)
+pub enum QuotaDecision {
+    Allowed,
+    AllowedWithWarning,
+    FeatureNotEntitled,
+    QuotaExhausted,
+    ResourceLimitReached,
+    SubscriptionInactive,
+    TemporarilyUnavailable,
+}
+
+/// HTTP status the presentation layer maps each outcome to.
+pub fn http_status(decision: QuotaDecision) -> i64 {
+    match decision {
+        QuotaDecision.Allowed => 200,
+        QuotaDecision.AllowedWithWarning => 200,
+        QuotaDecision.FeatureNotEntitled => 403,
+        QuotaDecision.QuotaExhausted => 402,
+        QuotaDecision.ResourceLimitReached => 402,
+        QuotaDecision.SubscriptionInactive => 403,
+        QuotaDecision.TemporarilyUnavailable => 503,
+    }
+}
+
+pub fn permits_operation(decision: QuotaDecision) -> bool {
+    match decision {
+        QuotaDecision.Allowed => true,
+        QuotaDecision.AllowedWithWarning => true,
+        QuotaDecision.FeatureNotEntitled => false,
+        QuotaDecision.QuotaExhausted => false,
+        QuotaDecision.ResourceLimitReached => false,
+        QuotaDecision.SubscriptionInactive => false,
+        QuotaDecision.TemporarilyUnavailable => false,
+    }
+}

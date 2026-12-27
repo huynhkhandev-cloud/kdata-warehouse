@@ -1,0 +1,79 @@
+namespace quotas;
+
+fn input_for(bucket: QuotaBucket) -> QuotaCheckInput {
+    QuotaCheckInput {
+        infrastructure_available: true,
+        subscription_active: true,
+        feature_entitled: true,
+        bucket: bucket,
+        amount: 1,
+        warning_percent: DEFAULT_WARNING_PERCENT,
+    }
+}
+
+fn policy_bucket(allowance: i64, consumed: i64) -> QuotaBucket {
+    QuotaBucket { allowance: allowance, consumed: consumed, reserved: 0 }
+}
+
+test "a healthy bucket is allowed" {
+    assert evaluate_quota(input_for(policy_bucket(100, 10))) == QuotaDecision.Allowed
+}
+
+test "crossing the warning threshold allows with a warning" {
+    assert evaluate_quota(input_for(policy_bucket(100, 79))) == QuotaDecision.AllowedWithWarning
+}
+
+test "an exhausted bucket is refused as quota exhausted" {
+    assert evaluate_quota(input_for(policy_bucket(100, 100))) == QuotaDecision.QuotaExhausted
+}
+
+test "an exhausted email bucket does not affect an unrelated AI bucket" {
+    let email = evaluate_quota(input_for(policy_bucket(100, 100)))
+    let ai = evaluate_quota(input_for(policy_bucket(50, 0)))
+    assert email == QuotaDecision.QuotaExhausted
+    assert ai == QuotaDecision.Allowed
+}
+
+test "a feature missing from the plan is not entitled" {
+    let missing_feature_input = QuotaCheckInput {
+        infrastructure_available: true,
+        subscription_active: true,
+        feature_entitled: false,
+        bucket: policy_bucket(100, 0),
+        amount: 1,
+        warning_percent: DEFAULT_WARNING_PERCENT,
+    }
+    assert evaluate_quota(missing_feature_input) == QuotaDecision.FeatureNotEntitled
+}
+
+test "an inactive subscription is refused before entitlement is considered" {
+    let i = QuotaCheckInput {
+        infrastructure_available: true,
+        subscription_active: false,
+        feature_entitled: false,
+        bucket: policy_bucket(100, 0),
+        amount: 1,
+        warning_percent: DEFAULT_WARNING_PERCENT,
+    }
+    assert evaluate_quota(i) == QuotaDecision.SubscriptionInactive
+}
+
+test "infrastructure failure is not reported as a quota decision" {
+    let i = QuotaCheckInput {
+        infrastructure_available: false,
+        subscription_active: true,
+        feature_entitled: true,
+        bucket: policy_bucket(100, 100),
+        amount: 1,
+        warning_percent: DEFAULT_WARNING_PERCENT,
+    }
+    assert evaluate_quota(i) == QuotaDecision.TemporarilyUnavailable
+}
+
+test "each outcome maps to its documented HTTP status" {
+    assert http_status(QuotaDecision.QuotaExhausted) == 402
+    assert http_status(QuotaDecision.FeatureNotEntitled) == 403
+    assert http_status(QuotaDecision.TemporarilyUnavailable) == 503
+    assert permits_operation(QuotaDecision.AllowedWithWarning)
+    assert !permits_operation(QuotaDecision.QuotaExhausted)
+}

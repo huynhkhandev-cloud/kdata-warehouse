@@ -1,0 +1,53 @@
+namespace quotas;
+
+/// One periodic allowance for one dimension of one workspace (for example
+/// `email.send:monthly_accepted`). Buckets are independent: no bucket reads another.
+@derive(Copy, Eq)
+pub struct QuotaBucket {
+    pub allowance: i64,
+    pub consumed: i64,
+    pub reserved: i64,
+}
+
+pub fn remaining(bucket: QuotaBucket) -> i64 {
+    bucket.allowance - bucket.consumed - bucket.reserved
+}
+
+/// Percentage of the allowance in use (consumed + reserved), floored; 100 when the
+/// allowance is zero so that an empty bucket never looks healthy.
+pub fn percent_used(bucket: QuotaBucket) -> i64 {
+    if bucket.allowance <= 0 { return 100 }
+    (bucket.consumed + bucket.reserved) * 100 / bucket.allowance
+}
+
+@derive(Copy, Eq)
+pub enum ReserveOutcome { Reserved, Insufficient }
+
+/// Mirrors the guarded SQL update `reserved = reserved + n WHERE consumed + reserved + n <= allowance`.
+/// Returns the updated bucket and whether the reservation succeeded. Never over-commits.
+pub fn try_reserve(bucket: QuotaBucket, amount: i64) -> (QuotaBucket, ReserveOutcome) {
+    if amount <= 0 { return (bucket, ReserveOutcome.Insufficient) }
+    if bucket.consumed + bucket.reserved + amount <= bucket.allowance {
+        (QuotaBucket { allowance: bucket.allowance, consumed: bucket.consumed, reserved: bucket.reserved + amount }, ReserveOutcome.Reserved)
+    } else {
+        (bucket, ReserveOutcome.Insufficient)
+    }
+}
+
+/// Turns a reservation into consumption (actual amount may be lower than reserved).
+pub fn commit(bucket: QuotaBucket, reserved_amount: i64, actual_amount: i64) -> QuotaBucket {
+    QuotaBucket {
+        allowance: bucket.allowance,
+        consumed: bucket.consumed + actual_amount,
+        reserved: bucket.reserved - reserved_amount,
+    }
+}
+
+/// Returns an unused reservation to the bucket.
+pub fn release(bucket: QuotaBucket, reserved_amount: i64) -> QuotaBucket {
+    QuotaBucket {
+        allowance: bucket.allowance,
+        consumed: bucket.consumed,
+        reserved: bucket.reserved - reserved_amount,
+    }
+}

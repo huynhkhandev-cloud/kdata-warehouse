@@ -1,0 +1,45 @@
+namespace quotas;
+
+fn bucket_of(allowance: i64, consumed: i64, reserved: i64) -> QuotaBucket {
+    QuotaBucket { allowance: allowance, consumed: consumed, reserved: reserved }
+}
+
+test "a reservation within the allowance succeeds" {
+    let (after, outcome) = try_reserve(bucket_of(10, 0, 0), 4)
+    assert outcome == ReserveOutcome.Reserved
+    assert after.reserved == 4
+}
+
+test "a reservation never over-commits" {
+    let (after, outcome) = try_reserve(bucket_of(10, 6, 3), 2)
+    assert outcome == ReserveOutcome.Insufficient
+    assert after == bucket_of(10, 6, 3)
+}
+
+test "the exact remaining amount can be reserved" {
+    let (_, outcome) = try_reserve(bucket_of(10, 6, 3), 1)
+    assert outcome == ReserveOutcome.Reserved
+}
+
+test "non-positive amounts are refused" {
+    let (_, outcome) = try_reserve(bucket_of(10, 0, 0), 0)
+    assert outcome == ReserveOutcome.Insufficient
+}
+
+test "commit moves reserved units into consumed using the actual amount" {
+    let after = commit(bucket_of(100, 10, 5), 5, 3)
+    assert after == bucket_of(100, 13, 0)
+}
+
+test "release returns unused units without consuming" {
+    assert release(bucket_of(100, 10, 5), 5) == bucket_of(100, 10, 0)
+}
+
+test "remaining and percent used account for reservations" {
+    assert remaining(bucket_of(100, 40, 10)) == 50
+    assert percent_used(bucket_of(100, 40, 10)) == 50
+}
+
+test "a zero allowance reads as fully used" {
+    assert percent_used(bucket_of(0, 0, 0)) == 100
+}

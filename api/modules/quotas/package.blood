@@ -1,0 +1,5 @@
+/// Quota and entitlement decisions. Domain code is pure: no capabilities.
+Package {
+    name: "quotas"
+    caps: []
+}
