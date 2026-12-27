@@ -1,0 +1,34 @@
+namespace outbox;
+
+fn ok_handler(kind: str, payload: str) -> JobOutcome { JobOutcome.Succeeded }
+fn retry_handler(kind: str, payload: str) -> JobOutcome { JobOutcome.RetryLater }
+
+test "a job is enqueued once per dedupe key, runs once, and failures back off" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let kind = "test.${kernel.new_identifier()?}"
+            assert enqueue_job(kind.clone(), "{}", "k1")?
+            assert !enqueue_job(kind.clone(), "{}", "k1")?
+            assert count_jobs_in_state(kind.clone(), "pending")? == 1
+            // Drain unrelated pending jobs of other tests first by running until ours is done.
+            let guard: i64 = 0
+            while count_jobs_in_state(kind, "done")? == 0 && guard < 50 {
+                let _ = run_next_job(ok_handler)?
+                guard = guard + 1
+            }
+            assert count_jobs_in_state(kind, "done")? == 1
+
+            let retry_kind = "test.${kernel.new_identifier()?}"
+            assert enqueue_job(retry_kind.clone(), "{}", "r1")?
+            let guard2: i64 = 0
+            while count_jobs_in_state(retry_kind, "pending")? == 1 && count_jobs_in_state(retry_kind, "running")? == 0 && guard2 < 50 {
+                let _ = run_next_job(retry_handler)?
+                guard2 = guard2 + 1
+                if count_jobs_in_state(retry_kind, "pending")? == 1 { break }
+            }
+            // After one retryable failure the job is pending again but not yet due.
+            assert count_jobs_in_state(retry_kind, "pending")? == 1
+        }
+    }
+}

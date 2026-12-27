@@ -1,0 +1,19 @@
+namespace outbox;
+
+pub const MAX_ATTEMPTS: i64 = 5
+pub const BASE_BACKOFF_SECONDS: i64 = 30
+pub const MAX_BACKOFF_SECONDS: i64 = 3600
+
+/// Exponential backoff: 30s, 60s, 120s ... capped at one hour.
+pub fn backoff_seconds(attempt: i64) -> i64 {
+    let delay: i64 = BASE_BACKOFF_SECONDS
+    let i: i64 = 1
+    while i < attempt && delay < MAX_BACKOFF_SECONDS {
+        delay = delay * 2
+        i = i + 1
+    }
+    if delay > MAX_BACKOFF_SECONDS { MAX_BACKOFF_SECONDS } else { delay }
+}
+
+/// Whether a job that just failed for the `attempt`-th time should be tried again.
+pub fn should_retry(attempt: i64) -> bool { attempt < MAX_ATTEMPTS }

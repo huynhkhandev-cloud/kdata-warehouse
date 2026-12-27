@@ -1,0 +1,4 @@
+namespace outbox;
+
+@derive(Copy, Eq, Show)
+pub enum OutboxError { Storage, Internal }

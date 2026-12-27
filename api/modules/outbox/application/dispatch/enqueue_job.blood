@@ -1,0 +1,7 @@
+namespace outbox;
+
+/// Enqueues work in the caller's transaction, so the job exists if and only if the change committed.
+pub fn enqueue_job(kind: str, payload: str, dedupe_key: str) -> bool needs { sql.Db, std.sys.Random } fails { OutboxError } {
+    let id = kernel.new_identifier() catch { _ => fail OutboxError.Internal }
+    insert_job(id, kind, payload, dedupe_key) catch { _ => fail OutboxError.Storage }
+}

@@ -1,0 +1,32 @@
+namespace outbox;
+
+@derive(sql.Row)
+pub struct JobRecord { pub id: str, pub kind: str, pub payload: str, pub attempts: i64 }
+
+/// Enqueues a job; a repeat with the same kind and dedupe key is ignored. Returns whether it was new.
+pub fn insert_job(id: str, kind: str, payload: str, dedupe_key: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"INSERT INTO outbox.jobs (id, kind, payload, dedupe_key, state) VALUES ($id, $kind, $payload, $dedupe_key, 'pending') ON CONFLICT (kind, dedupe_key) DO NOTHING".exec()?
+    changed == 1
+}
+
+/// Atomically takes the next due job. SKIP LOCKED lets several workers poll without blocking
+/// or taking the same job.
+pub fn claim_next_job() -> Option<JobRecord> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE outbox.jobs SET state = 'running', attempts = attempts + 1 WHERE id = (SELECT id FROM outbox.jobs WHERE state = 'pending' AND run_after <= now() ORDER BY run_after, id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id, kind, payload, attempts::bigint AS attempts".returning_opt<JobRecord>()?
+}
+
+pub fn mark_job_done(id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE outbox.jobs SET state = 'done', last_error = NULL WHERE id = $id".exec()?
+}
+
+pub fn reschedule_job(id: str, delay_seconds: i64, error: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE outbox.jobs SET state = 'pending', run_after = now() + ($delay_seconds * interval '1 second'), last_error = $error WHERE id = $id".exec()?
+}
+
+pub fn mark_job_dead(id: str, error: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE outbox.jobs SET state = 'dead', last_error = $error WHERE id = $id".exec()?
+}
+
+pub fn count_jobs_in_state(kind: str, state: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM outbox.jobs WHERE kind = $kind AND state = $state".scalar<i64>()?
+}

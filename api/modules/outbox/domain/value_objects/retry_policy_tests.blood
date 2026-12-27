@@ -1,0 +1,13 @@
+namespace outbox;
+
+test "backoff doubles and is capped" {
+    assert backoff_seconds(1) == 30
+    assert backoff_seconds(2) == 60
+    assert backoff_seconds(3) == 120
+    assert backoff_seconds(20) == MAX_BACKOFF_SECONDS
+}
+
+test "jobs stop retrying after the maximum attempts" {
+    assert should_retry(4)
+    assert !should_retry(5)
+}

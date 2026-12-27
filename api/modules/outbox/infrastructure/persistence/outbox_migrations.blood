@@ -1,0 +1,22 @@
+namespace outbox;
+
+const MIGRATION_JOBS: str = r#"
+CREATE SCHEMA IF NOT EXISTS outbox;
+CREATE TABLE outbox.jobs (
+    id             text PRIMARY KEY,
+    kind           text NOT NULL,
+    payload        text NOT NULL,
+    dedupe_key     text NOT NULL,
+    state          text NOT NULL CHECK (state IN ('pending', 'running', 'done', 'dead')),
+    attempts       integer NOT NULL DEFAULT 0,
+    run_after      timestamptz NOT NULL DEFAULT now(),
+    last_error     text,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX jobs_dedupe_key ON outbox.jobs (kind, dedupe_key);
+CREATE INDEX jobs_ready_idx ON outbox.jobs (run_after) WHERE state = 'pending';
+"#
+
+pub fn outbox_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026122713, name: "outbox_create_jobs", up: MIGRATION_JOBS.clone() }]
+}
