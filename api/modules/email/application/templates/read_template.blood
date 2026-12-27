@@ -1,0 +1,14 @@
+namespace email;
+
+/// The template a send would use for this key: the workspace's own, else the platform default.
+/// Any member may read it; a non-member, like a missing key, gets `TemplateNotFound`.
+pub fn read_effective_template(workspace_id: str, actor_id: str, template_key: str) -> TemplateRecord needs { sql.Db } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.TemplateNotFound,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    let found = find_effective_template(workspace_id, template_key) catch { _ => fail EmailError.Storage }
+    let .Some(t) = found else { fail EmailError.TemplateNotFound }
+    t
+}

@@ -20,13 +20,20 @@ pub const ROUTE_SEND_EMAIL: u32 = 900u32
 pub const ROUTE_CONFIGURE_PROVIDER: u32 = 901u32
 pub const ROUTE_CONFIGURE_HTTP_PROVIDER: u32 = 902u32
 pub const ROUTE_LIST_DELIVERIES: u32 = 903u32
+pub const ROUTE_SAVE_TEMPLATE: u32 = 904u32
+pub const ROUTE_READ_TEMPLATE: u32 = 905u32
 
 pub fn register_email_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/emails", ROUTE_SEND_EMAIL)?
     b.add(.Put, "/v1/workspaces/{id}/email-provider", ROUTE_CONFIGURE_PROVIDER)?
     b.add(.Put, "/v1/workspaces/{id}/email-provider/http", ROUTE_CONFIGURE_HTTP_PROVIDER)?
     b.add(.Get, "/v1/workspaces/{id}/emails", ROUTE_LIST_DELIVERIES)?
+    b.add(.Put, "/v1/workspaces/{id}/email-templates/{key}", ROUTE_SAVE_TEMPLATE)?
+    b.add(.Get, "/v1/workspaces/{id}/email-templates/{key}", ROUTE_READ_TEMPLATE)?
 }
+
+@derive(std.Json)
+pub struct TemplateBody { pub subject: str, pub html: str, pub text: str }
 
 @derive(std.Json)
 pub struct DeliveryLine { pub id: str, pub recipient: str, pub subject: str, pub state: str, pub created_at: str }
@@ -48,6 +55,18 @@ fn error_response(e: EmailError) -> http.Response {
 pub fn handle_email_request(req: http.Request, master_key: [u8]) -> http.Response needs { sql.Db, std.sys.Random } {
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let .Some(workspace_id) = req.param(0) else { return error_response(EmailError.TemplateNotFound) }
+    if req.route_id() == ROUTE_SAVE_TEMPLATE {
+        let .Some(template_key) = req.param(1) else { return error_response(EmailError.TemplateNotFound) }
+        let body = try { req.json<TemplateBody>()? } catch { http.Answered { answer } => return answer }
+        if body.subject.len() > 300 || body.html.len() > 50000 || body.text.len() > 50000 { return error_response(EmailError.MalformedTemplate) }
+        try { save_workspace_template(workspace_id, caller.user_id, template_key, body.subject, body.html, body.text, template_variable_registry())? } catch { e => return error_response(e) }
+        return http.Response.no_content()
+    }
+    if req.route_id() == ROUTE_READ_TEMPLATE {
+        let .Some(template_key) = req.param(1) else { return error_response(EmailError.TemplateNotFound) }
+        let tpl = try { read_effective_template(workspace_id, caller.user_id, template_key)? } catch { e => return error_response(e) }
+        return http.Response.json(200u16, TemplateBody { subject: tpl.subject_tpl.clone(), html: tpl.html_tpl.clone(), text: tpl.text_tpl.clone() })
+    }
     if req.route_id() == ROUTE_LIST_DELIVERIES {
         let rows = try { list_workspace_deliveries(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
         let items: Vec<DeliveryLine> = []

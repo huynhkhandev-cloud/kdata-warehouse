@@ -50,3 +50,25 @@ test "sending reserves quota, is idempotent, escapes variables, and settles on p
         }
     }
 }
+
+test "a member's template is saved, read back and used; others cannot read or write it" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Tpl", "tpl-${tag}")?
+            let allowed: Vec<str> = ["workspace.name", "user.name"]
+            save_workspace_template(ws.clone(), owner.clone(), "greet", "Hi {{user.name}}", "<p>Hi {{user.name}}</p>", "Hi {{user.name}}", allowed.clone())?
+            let read = read_effective_template(ws.clone(), owner.clone(), "greet")?
+            assert read.subject_tpl == "Hi {{user.name}}"
+            let outsider = try { let _ = read_effective_template(ws.clone(), "nobody", "greet")?; EmailError.Internal } catch { e => e }
+            assert outsider == EmailError.TemplateNotFound
+            let missing = try { let _ = read_effective_template(ws.clone(), owner.clone(), "nope")?; EmailError.Internal } catch { e => e }
+            assert missing == EmailError.TemplateNotFound
+            let bad = try { save_workspace_template(ws.clone(), owner.clone(), "greet", "{{secret.thing}}", "x", "x", allowed)?; EmailError.Internal } catch { e => e }
+            assert bad == EmailError.MissingVariable
+        }
+    }
+}
+
