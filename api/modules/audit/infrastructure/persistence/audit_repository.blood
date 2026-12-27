@@ -11,3 +11,8 @@ pub fn insert_event(id: str, e: AuditEntry) -> () needs { sql.Db } fails { sql.E
 pub fn list_workspace_events(workspace_id: str, limit: i64) -> Vec<AuditRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, actor_id, action, target, detail, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at FROM audit.events WHERE workspace_id = $workspace_id ORDER BY audit.events.occurred_at DESC, id LIMIT $limit".query_as<AuditRecord>()?
 }
+
+/// One page of a workspace's events, newest first, starting `offset` events in.
+pub fn list_workspace_events_page(workspace_id: str, limit: i64, offset: i64) -> Vec<AuditRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, actor_id, action, target, detail, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at FROM audit.events WHERE workspace_id = $workspace_id ORDER BY audit.events.occurred_at DESC, id LIMIT $limit OFFSET $offset".query_as<AuditRecord>()?
+}
