@@ -25,6 +25,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         register_billing_overview_routes(mut b)?
         register_provider_types_route(mut b)?
         register_entitlements_route(mut b)?
+        register_usage_history_route(mut b)?
         analytics.register_analytics_routes(mut b)?
         ai.register_ai_routes(mut b)?
         workspaces.register_workspace_audit_routes(mut b)?
@@ -47,6 +48,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         if route == ROUTE_LIST_PLANS { return handle_list_plans(req) }
         if route == ROUTE_PROVIDER_TYPES { return handle_provider_types(req) }
         if route == ROUTE_ENTITLEMENTS { return handle_entitlements(req) }
+        if route == ROUTE_USAGE_HISTORY { return handle_usage_history(req) }
         if route == ROUTE_READ_SUBSCRIPTION { return handle_read_subscription(req) }
         if route == ROUTE_CANCEL_SUBSCRIPTION { return handle_subscription_renewal(req, true) }
         if route == ROUTE_RESUME_SUBSCRIPTION { return handle_subscription_renewal(req, false) }

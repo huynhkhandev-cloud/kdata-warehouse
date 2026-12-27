@@ -98,3 +98,22 @@ test "the usage listing reflects reservations and commits for the current period
     }
 }
 
+test "usage history lists past and current periods newest first and pages" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let workspace = "ws-${kernel.new_identifier()?}"
+            create_bucket(kernel.new_identifier()?, workspace, "email.send:monthly_accepted", 10, 2592000)?
+            let old_id = kernel.new_identifier()?
+            let _ = sql"INSERT INTO quotas.resource_buckets (id, workspace_id, dimension_key, allowance, consumed, reserved, period_start, period_end) VALUES ($old_id, $workspace, 'email.send:monthly_accepted', 7, 5, 0, now() - interval '60 days', now() - interval '30 days')".exec()?
+            let all = read_usage_history(workspace.clone(), 10, 0)?
+            assert all.len() == 2
+            assert all[0].allowance == 10 && all[1].allowance == 7 && all[1].consumed == 5
+            assert read_usage_history(workspace.clone(), 1, 1)?.len() == 1
+            assert read_usage_history(workspace.clone(), 1, 1)?[0].allowance == 7
+            assert read_usage_history(workspace.clone(), 5, 2)?.len() == 0
+            assert read_usage_history("ws-other", 5, 0)?.len() == 0
+        }
+    }
+}
+
