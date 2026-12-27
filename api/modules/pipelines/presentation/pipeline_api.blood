@@ -35,6 +35,7 @@ pub const ROUTE_SET_SCHEDULE: u32 = 603u32
 pub const ROUTE_LIST_PIPELINES: u32 = 604u32
 pub const ROUTE_LIST_RUNS: u32 = 605u32
 pub const ROUTE_READ_RUN: u32 = 606u32
+pub const ROUTE_DELETE_PIPELINE: u32 = 607u32
 
 pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/pipelines", ROUTE_CREATE_PIPELINE)?
@@ -44,6 +45,7 @@ pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteCon
     b.add(.Get, "/v1/workspaces/{id}/pipelines", ROUTE_LIST_PIPELINES)?
     b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_LIST_RUNS)?
     b.add(.Get, "/v1/workspaces/{id}/runs/{run}", ROUTE_READ_RUN)?
+    b.add(.Delete, "/v1/workspaces/{id}/pipelines/{pipeline}", ROUTE_DELETE_PIPELINE)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 600u32 && route_id < 700u32 }
@@ -97,6 +99,11 @@ pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.D
             let .Some(run_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
             let run = try { read_pipeline_run(workspace_id, caller.user_id, run_id)? } catch { e => return error_response(e) }
             http.Response.json(200u16, RunStateBody { id: run.id.clone(), pipeline_id: run.pipeline_id.clone(), state: run.state.clone(), failure_reason: run.failure_reason.clone() })
+        },
+        ROUTE_DELETE_PIPELINE => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            try { delete_pipeline(workspace_id, caller.user_id, pipeline_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }

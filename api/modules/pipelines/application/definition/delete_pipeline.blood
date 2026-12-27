@@ -1,0 +1,28 @@
+namespace pipelines;
+
+fn delete_in_transaction(workspace_id: str, pipeline_id: str) -> () needs { sql.Db } fails { PipelineError, sql.Error } {
+    if pipeline_has_runs(pipeline_id.clone())? { fail PipelineError.InvalidTransition }
+    if !delete_pipeline_cascade(workspace_id, pipeline_id)? { fail PipelineError.NotFound }
+}
+
+/// Deletes a pipeline that has never run, with its copy step and schedule. One with run history
+/// is refused (`InvalidTransition`, a 409) because its quota and audit trail refer to those runs.
+pub fn delete_pipeline(workspace_id: str, actor_id: str, pipeline_id: str) -> () needs { sql.Db, std.sys.Random } fails { PipelineError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail PipelineError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    let found = find_pipeline(workspace_id.clone(), pipeline_id.clone()) catch { _ => fail PipelineError.Storage }
+    let .Some(_) = found else { fail PipelineError.NotFound }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { delete_in_transaction(workspace_id.clone(), pipeline_id.clone())? }
+        })?
+    } catch {
+        PipelineError.InvalidTransition => fail PipelineError.InvalidTransition,
+        PipelineError.NotFound => fail PipelineError.NotFound,
+        _ => fail PipelineError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "pipeline.delete", target: pipeline_id.clone(), detail: "" }) catch { _ => fail PipelineError.Storage }
+}

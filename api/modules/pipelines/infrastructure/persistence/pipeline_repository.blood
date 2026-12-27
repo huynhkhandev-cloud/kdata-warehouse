@@ -51,3 +51,15 @@ pub fn list_runs(workspace_id: str, pipeline_id: str) -> Vec<RunSummary> needs {
 pub fn set_run_failure_reason(id: str, reason: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE pipelines.runs SET failure_reason = $reason WHERE id = $id".exec()?
 }
+
+pub fn pipeline_has_runs(pipeline_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM pipelines.runs WHERE pipeline_id = $pipeline_id)".scalar<bool>()?
+}
+
+/// Removes a pipeline together with its copy step and schedule. Callers check it has no runs.
+pub fn delete_pipeline_cascade(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM pipelines.copy_steps WHERE pipeline_id = $id AND pipeline_id IN (SELECT id FROM pipelines.pipelines WHERE workspace_id = $workspace_id)".exec()?
+    let _ = sql"DELETE FROM pipelines.schedules WHERE pipeline_id = $id AND workspace_id = $workspace_id".exec()?
+    let changed = sql"DELETE FROM pipelines.pipelines WHERE workspace_id = $workspace_id AND id = $id".exec()?
+    changed == 1
+}

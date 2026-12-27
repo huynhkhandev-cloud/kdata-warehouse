@@ -41,3 +41,28 @@ test "a run copies rows into the target dataset, succeeds once, and a stepless r
         }
     }
 }
+
+test "a pipeline without runs can be deleted, one with runs cannot" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Del", "pdel-${tag}")?
+            let fresh = create_pipeline(ws.clone(), owner.clone(), "fresh", "internal")?
+            set_pipeline_schedule(ws.clone(), owner.clone(), fresh.clone(), 3600, true)?
+            let used = create_pipeline(ws.clone(), owner.clone(), "used", "internal")?
+            let _ = start_pipeline_run(ws.clone(), owner.clone(), used.clone(), "r1")?
+
+            let blocked = try { delete_pipeline(ws.clone(), owner.clone(), used.clone())?; PipelineError.Internal } catch { e => e }
+            assert blocked == PipelineError.InvalidTransition
+            let stranger = try { delete_pipeline(ws.clone(), "nobody", fresh.clone())?; PipelineError.Internal } catch { e => e }
+            assert stranger == PipelineError.NotFound
+            delete_pipeline(ws.clone(), owner.clone(), fresh.clone())?
+            let gone = try { delete_pipeline(ws.clone(), owner.clone(), fresh.clone())?; PipelineError.Internal } catch { e => e }
+            assert gone == PipelineError.NotFound
+            assert list_workspace_pipelines(ws.clone(), owner.clone())?.len() == 1
+        }
+    }
+}
+
