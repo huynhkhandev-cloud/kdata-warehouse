@@ -1,0 +1,28 @@
+namespace kdata;
+
+/// Settings read from the environment once at startup. Missing required values fail the
+/// process with a clear message instead of defaulting to something unsafe.
+pub struct RuntimeConfig {
+    pub database_url: str,
+    pub http_port: u16,
+}
+
+pub const DATABASE_URL_ENV: str = "KDATA_DATABASE_URL"
+pub const HTTP_PORT_ENV: str = "KDATA_HTTP_PORT"
+const DEFAULT_HTTP_PORT: u16 = 8080u16
+
+@derive(Copy, Eq, Show)
+pub enum ConfigFault { MissingDatabaseUrl, InvalidHttpPort }
+
+pub fn load_runtime_config() -> RuntimeConfig needs { std.sys.Env } fails { ConfigFault } {
+    let .Some(url) = std.sys.Env.var(DATABASE_URL_ENV) else { fail ConfigFault.MissingDatabaseUrl }
+    let port = match std.sys.Env.var(HTTP_PORT_ENV) {
+        .None => DEFAULT_HTTP_PORT,
+        .Some(text) => {
+            let n = std.num.parse_u64(text) catch { _ => fail ConfigFault.InvalidHttpPort }
+            if n == 0 || n > 65535u64 { fail ConfigFault.InvalidHttpPort }
+            n.to_u16()
+        },
+    }
+    RuntimeConfig { database_url: url, http_port: port }
+}
