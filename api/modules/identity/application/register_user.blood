@@ -1,0 +1,28 @@
+namespace identity;
+
+pub struct RegisteredUser {
+    pub id: str,
+    pub email: str,
+    pub display_name: str,
+}
+
+/// Longest accepted display name, in bytes.
+pub const MAX_DISPLAY_NAME_LENGTH: u64 = 100
+
+/// Registers a user. Validation happens before any hashing or storage work.
+pub fn register_user(raw_email: str, password: str, raw_display_name: str, cost: PasswordHashCost) -> RegisteredUser
+    needs { sql.Db, std.sys.Random }
+    fails { IdentityError }
+{
+    let email = normalize_email(raw_email) catch { _ => fail IdentityError.InvalidEmail }
+    check_password_policy(password) catch { _ => fail IdentityError.InvalidPassword }
+    let display_name = raw_display_name.trim().clone()
+    if display_name.len() == 0 || display_name.len() > MAX_DISPLAY_NAME_LENGTH { fail IdentityError.InvalidDisplayName }
+    let password_hash = hash_password(password, cost)?
+    let id = kernel.new_identifier() catch { _ => fail IdentityError.Internal }
+    insert_user(id, email, display_name, password_hash) catch {
+        sql.Error.UniqueViolation => fail IdentityError.EmailAlreadyRegistered,
+        _ => fail IdentityError.Storage,
+    }
+    RegisteredUser { id: id, email: email, display_name: display_name }
+}

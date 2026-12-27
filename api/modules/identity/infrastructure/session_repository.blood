@@ -1,0 +1,22 @@
+namespace identity;
+
+@derive(sql.Row)
+pub struct ActiveSessionRecord {
+    pub session_id: str,
+    pub user_id: str,
+}
+
+pub fn insert_session(id: str, user_id: str, token_hash: str, lifetime_seconds: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO identity.sessions (id, user_id, token_hash, expires_at) VALUES ($id, $user_id, $token_hash, now() + ($lifetime_seconds * interval '1 second'))".exec()?
+}
+
+/// Finds a session that is neither revoked nor expired and whose user is still active.
+pub fn find_active_session(token_hash: str) -> Option<ActiveSessionRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.id AS session_id, s.user_id AS user_id FROM identity.sessions s JOIN identity.users u ON u.id = s.user_id WHERE s.token_hash = $token_hash AND s.revoked_at IS NULL AND s.expires_at > now() AND u.status = 'active'".query_opt<ActiveSessionRecord>()?
+}
+
+/// Revokes the session behind a token; returns whether one was revoked. Idempotent.
+pub fn revoke_session_by_token_hash(token_hash: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE identity.sessions SET revoked_at = now() WHERE token_hash = $token_hash AND revoked_at IS NULL".exec()?
+    changed > 0
+}

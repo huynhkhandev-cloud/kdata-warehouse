@@ -1,0 +1,30 @@
+namespace identity;
+
+/// RFC 5321 limit for a whole address.
+pub const MAX_EMAIL_LENGTH: u64 = 254
+
+@derive(Copy, Eq)
+pub enum EmailAddressFault { Empty, TooLong, MissingAtSign, EmptyLocalPart, InvalidDomain, ForbiddenCharacter }
+
+fn is_forbidden(b: u8) -> bool {
+    b <= ' ' || b == 127u8 || b == ',' || b == ';' || b == '<' || b == '>' || b == '"'
+}
+
+/// Normalizes (trim, ASCII lowercase) and validates a sign-in email address.
+/// Deliberately conservative: it rejects obviously invalid input; ownership is proven
+/// by verification email, not by syntax.
+pub fn normalize_email(raw: str) -> str fails { EmailAddressFault } {
+    let text = kernel.ascii_lowercase(raw.trim())
+    if text.len() == 0 { fail EmailAddressFault.Empty }
+    if text.len() > MAX_EMAIL_LENGTH { fail EmailAddressFault.TooLong }
+    for i in 0..text.len() {
+        if is_forbidden(text.byte(i)) { fail EmailAddressFault.ForbiddenCharacter }
+    }
+    let at = text.find("@") catch { std.NotFound => fail EmailAddressFault.MissingAtSign }
+    if at == 0 { fail EmailAddressFault.EmptyLocalPart }
+    let domain = text[at + 1..text.len()]
+    if !domain.contains(".") || domain.starts_with(".") || domain.ends_with(".") || domain.contains("@") {
+        fail EmailAddressFault.InvalidDomain
+    }
+    text
+}

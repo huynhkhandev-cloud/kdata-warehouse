@@ -1,0 +1,22 @@
+namespace identity;
+
+@derive(sql.Row)
+pub struct UserRecord {
+    pub id: str,
+    pub email: str,
+    pub display_name: str,
+    pub password_hash: str,
+    pub status: str,
+}
+
+pub fn insert_user(id: str, email: str, display_name: str, password_hash: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO identity.users (id, email, display_name, password_hash) VALUES ($id, $email, $display_name, $password_hash)".exec()?
+}
+
+pub fn find_user_by_email(email: str) -> Option<UserRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, email, display_name, password_hash, status FROM identity.users WHERE email = $email".query_opt<UserRecord>()?
+}
+
+pub fn find_user_by_id(id: str) -> Option<UserRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, email, display_name, password_hash, status FROM identity.users WHERE id = $id".query_opt<UserRecord>()?
+}

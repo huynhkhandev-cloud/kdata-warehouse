@@ -1,0 +1,35 @@
+namespace identity;
+
+fn register_handler(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
+    let body = try { req.json<RegisterRequestBody>()? } catch { http.Answered { answer } => return answer }
+    let user = try { register_user(body.email, body.password, body.display_name, cost)? } catch { e => return identity_error_response(e) }
+    http.Response.json(201u16, UserResponseBody { id: user.id, email: user.email, display_name: user.display_name })
+}
+
+fn login_handler(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
+    let body = try { req.json<LoginRequestBody>()? } catch { http.Answered { answer } => return answer }
+    let issued = try { authenticate_user(body.email, body.password, cost)? } catch { e => return identity_error_response(e) }
+    http.Response.json(200u16, LoginResponseBody { token: issued.token, user_id: issued.user_id })
+}
+
+fn logout_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let .Some(token) = req.bearer() else { return identity_error_response(IdentityError.SessionInvalid) }
+    try { end_session(token)? } catch { e => return identity_error_response(e) }
+    http.Response.no_content()
+}
+
+fn me_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let user = try { authenticate_request(req)? } catch { e => return identity_error_response(e) }
+    http.Response.json(200u16, UserResponseBody { id: user.user_id, email: user.email, display_name: user.display_name })
+}
+
+/// Dispatches an identity route. Handlers stay thin: parse, call one use case, map the result.
+pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
+    match req.route_id() {
+        ROUTE_REGISTER => register_handler(req, cost),
+        ROUTE_LOGIN => login_handler(req, cost),
+        ROUTE_LOGOUT => logout_handler(req),
+        ROUTE_ME => me_handler(req),
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

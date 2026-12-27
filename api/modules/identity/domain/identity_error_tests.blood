@@ -1,0 +1,11 @@
+namespace identity;
+
+test "authentication failures map to 401 and never reveal which part failed" {
+    assert http_status_of(IdentityError.InvalidCredentials) == 401u16
+    assert error_code_of(IdentityError.InvalidCredentials) == "invalid_credentials"
+}
+
+test "duplicate registration is a conflict and storage trouble is a 503" {
+    assert http_status_of(IdentityError.EmailAlreadyRegistered) == 409u16
+    assert http_status_of(IdentityError.Storage) == 503u16
+}

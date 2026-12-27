@@ -1,0 +1,12 @@
+namespace testing_support;
+
+/// Environment variable holding the connection URL of the isolated test PostgreSQL.
+/// Integration tests never fall back to any other database.
+pub const TEST_DATABASE_ENV: str = "KDATA_TEST_DATABASE_URL"
+
+/// The pool configuration for integration tests, or `None` when no test database is configured.
+/// Callers treat `None` as "integration tests not enabled here"; CI always sets the variable.
+pub fn test_pool_config() -> Option<sql.pg.PoolConfig> needs { std.sys.Env } fails { pg.Error } {
+    let .Some(url) = std.sys.Env.var(TEST_DATABASE_ENV) else { return .None }
+    .Some(sql.pg.PoolConfig.from_pg(pg.Config.from_url(url)?))
+}

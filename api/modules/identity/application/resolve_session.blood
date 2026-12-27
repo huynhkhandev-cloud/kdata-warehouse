@@ -1,0 +1,22 @@
+namespace identity;
+
+/// The authenticated caller attached to a request.
+@derive(Eq)
+pub struct AuthenticatedUser {
+    pub user_id: str,
+    pub email: str,
+    pub display_name: str,
+}
+
+pub fn resolve_session(token: str) -> AuthenticatedUser needs { sql.Db } fails { IdentityError } {
+    let found = find_active_session(hash_session_token(token)) catch { _ => fail IdentityError.Storage }
+    let .Some(session) = found else { fail IdentityError.SessionInvalid }
+    let user_row = find_user_by_id(session.user_id) catch { _ => fail IdentityError.Storage }
+    let .Some(user) = user_row else { fail IdentityError.SessionInvalid }
+    AuthenticatedUser { user_id: user.id, email: user.email, display_name: user.display_name }
+}
+
+/// Signs out. Succeeds even when the session is already gone, so repeated calls are safe.
+pub fn end_session(token: str) -> () needs { sql.Db } fails { IdentityError } {
+    let _ = revoke_session_by_token_hash(hash_session_token(token)) catch { _ => fail IdentityError.Storage }
+}

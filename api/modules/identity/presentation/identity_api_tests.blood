@@ -1,0 +1,69 @@
+namespace identity;
+
+// Integration tests: real PostgreSQL (KDATA_TEST_DATABASE_URL), in-process HTTP (no socket).
+// When the variable is unset the tests return early; CI sets it, so they always run there.
+
+fn cheap_test_cost() -> PasswordHashCost {
+    PasswordHashCost { memory_kib: 64u32, iterations: 1u32, parallelism: 1u32 }
+}
+
+layer IdentityTestApp: http.App needs { sql.Db, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_identity_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        handle_identity_request(req, cheap_test_cost())
+    }
+}
+
+fn register_body(email: str) -> str {
+    "{\"email\":\"${email}\",\"password\":\"correct horse battery\",\"display_name\":\"Ada\"}"
+}
+
+fn login_body(email: str, password: str) -> str {
+    "{\"email\":\"${email}\",\"password\":\"${password}\"}"
+}
+
+// One test only: sql.migrate allows a single migrator at a time, so parallel tests would collide.
+test "register, login, profile, logout and validation through the HTTP API" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let _ = sql.migrate(identity_migrations())?
+            provide { IdentityTestApp } {
+                let email = "user-${kernel.new_identifier()?}@example.com"
+
+                let registered = http.call(.Post, "/v1/auth/register", "", register_body(email))
+                assert registered.status == 201u16
+
+                let duplicate = http.call(.Post, "/v1/auth/register", "", register_body(email))
+                assert duplicate.status == 409u16
+
+                let wrong = http.call(.Post, "/v1/auth/login", "", login_body(email, "wrong password!"))
+                assert wrong.status == 401u16
+
+                let ok = http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery"))
+                assert ok.status == 200u16
+                let login = std.json.decode<LoginResponseBody>(std.bytes.to_str(ok.body.as_bytes())?)?
+
+                let anonymous = http.call(.Get, "/v1/me")
+                assert anonymous.status == 401u16
+
+                let me = http.call(.Get, "/v1/me", "Authorization: Bearer ${login.token}")
+                assert me.status == 200u16
+
+                let out = http.call(.Post, "/v1/auth/logout", "Authorization: Bearer ${login.token}")
+                assert out.status == 204u16
+                let after = http.call(.Get, "/v1/me", "Authorization: Bearer ${login.token}")
+                assert after.status == 401u16
+
+                let weak = http.call(.Post, "/v1/auth/register", "", "{\"email\":\"a@example.com\",\"password\":\"short\",\"display_name\":\"A\"}")
+                assert weak.status == 422u16
+                let bad_email = http.call(.Post, "/v1/auth/register", "", "{\"email\":\"nope\",\"password\":\"correct horse battery\",\"display_name\":\"A\"}")
+                assert bad_email.status == 422u16
+            }
+        }
+    }
+}

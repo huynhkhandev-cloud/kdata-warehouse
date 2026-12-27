@@ -1,0 +1,6 @@
+/// Shared helpers for integration tests that need the isolated PostgreSQL test database.
+/// Never used by production code.
+Package {
+    name: "testing_support"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }, Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
+}

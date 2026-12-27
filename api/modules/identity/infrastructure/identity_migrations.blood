@@ -1,0 +1,36 @@
+namespace identity;
+
+const MIGRATION_USERS: str = r#"
+CREATE SCHEMA IF NOT EXISTS identity;
+CREATE TABLE identity.users (
+    id            text PRIMARY KEY,
+    email         text NOT NULL,
+    display_name  text NOT NULL,
+    password_hash text NOT NULL,
+    status        text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT users_email_lowercase CHECK (email = lower(email))
+);
+CREATE UNIQUE INDEX users_email_key ON identity.users (email);
+"#
+
+const MIGRATION_SESSIONS: str = r#"
+CREATE TABLE identity.sessions (
+    id          text PRIMARY KEY,
+    user_id     text NOT NULL REFERENCES identity.users (id),
+    token_hash  text NOT NULL,
+    expires_at  timestamptz NOT NULL,
+    revoked_at  timestamptz,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX sessions_token_hash_key ON identity.sessions (token_hash);
+CREATE INDEX sessions_user_id_idx ON identity.sessions (user_id);
+"#
+
+/// Migration versions 100-199 belong to the identity module.
+pub fn identity_migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 100, name: "identity_create_users", up: MIGRATION_USERS.clone() },
+        sql.Migration { version: 101, name: "identity_create_sessions", up: MIGRATION_SESSIONS.clone() },
+    ]
+}

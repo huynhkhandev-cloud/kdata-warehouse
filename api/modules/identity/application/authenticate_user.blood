@@ -1,0 +1,28 @@
+namespace identity;
+
+pub struct IssuedSession {
+    /// The bearer token. Shown to the client once; only its hash is stored.
+    pub token: str,
+    pub user_id: str,
+}
+
+/// Verifies credentials and opens a session. Unknown email, wrong password and malformed
+/// hash all return `InvalidCredentials`, and the unknown-email path still spends one hash
+/// computation so response time does not reveal which emails exist.
+pub fn authenticate_user(raw_email: str, password: str, cost: PasswordHashCost) -> IssuedSession
+    needs { sql.Db, std.sys.Random }
+    fails { IdentityError }
+{
+    let email = normalize_email(raw_email) catch { _ => fail IdentityError.InvalidCredentials }
+    let found = find_user_by_email(email) catch { _ => fail IdentityError.Storage }
+    let .Some(user) = found else {
+        let _ = hash_password(password, cost)?
+        fail IdentityError.InvalidCredentials
+    }
+    if !verify_password(password, user.password_hash) { fail IdentityError.InvalidCredentials }
+    if user.status != "active" { fail IdentityError.AccountDisabled }
+    let token = kernel.new_secret_token() catch { _ => fail IdentityError.Internal }
+    let session_id = kernel.new_identifier() catch { _ => fail IdentityError.Internal }
+    insert_session(session_id, user.id, hash_session_token(token), SESSION_LIFETIME_SECONDS) catch { _ => fail IdentityError.Storage }
+    IssuedSession { token: token, user_id: user.id }
+}

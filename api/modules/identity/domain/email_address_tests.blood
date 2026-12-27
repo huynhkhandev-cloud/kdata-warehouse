@@ -1,0 +1,33 @@
+namespace identity;
+
+fn fault_of(raw: str) -> EmailAddressFault {
+    try { let _ = normalize_email(raw)?; EmailAddressFault.Empty } catch { e => e }
+}
+
+test "an address is trimmed and lower-cased" {
+    assert normalize_email("  Ada@Example.COM ")? == "ada@example.com"
+}
+
+test "an address without an at sign is refused" {
+    assert fault_of("ada.example.com") == EmailAddressFault.MissingAtSign
+}
+
+test "an empty local part is refused" {
+    assert fault_of("@example.com") == EmailAddressFault.EmptyLocalPart
+}
+
+test "a domain without a dot is refused" {
+    assert fault_of("ada@localhost") == EmailAddressFault.InvalidDomain
+}
+
+test "spaces and separators are refused" {
+    assert fault_of("a da@example.com") == EmailAddressFault.ForbiddenCharacter
+    assert fault_of("ada@example.com,bob@example.com") == EmailAddressFault.ForbiddenCharacter
+}
+
+test "an over-long address is refused" {
+    let local = std.bytes.Bytes.new()
+    for _ in 0..250 { local.push_byte('a') }
+    let long = "${local.to_str()?}@example.com"
+    assert fault_of(long) == EmailAddressFault.TooLong
+}

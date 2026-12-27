@@ -1,0 +1,43 @@
+namespace identity;
+
+/// Failure kinds of the identity module's use cases. Presentation maps each to one HTTP status.
+@derive(Copy, Eq, Show)
+pub enum IdentityError {
+    InvalidEmail,
+    InvalidPassword,
+    InvalidDisplayName,
+    EmailAlreadyRegistered,
+    InvalidCredentials,
+    SessionInvalid,
+    AccountDisabled,
+    Storage,
+    Internal,
+}
+
+pub fn http_status_of(error: IdentityError) -> u16 {
+    match error {
+        IdentityError.InvalidEmail => 422u16,
+        IdentityError.InvalidPassword => 422u16,
+        IdentityError.InvalidDisplayName => 422u16,
+        IdentityError.EmailAlreadyRegistered => 409u16,
+        IdentityError.InvalidCredentials => 401u16,
+        IdentityError.SessionInvalid => 401u16,
+        IdentityError.AccountDisabled => 403u16,
+        IdentityError.Storage => 503u16,
+        IdentityError.Internal => 500u16,
+    }
+}
+
+pub fn error_code_of(error: IdentityError) -> str {
+    match error {
+        IdentityError.InvalidEmail => "invalid_email",
+        IdentityError.InvalidPassword => "invalid_password",
+        IdentityError.InvalidDisplayName => "invalid_display_name",
+        IdentityError.EmailAlreadyRegistered => "email_already_registered",
+        IdentityError.InvalidCredentials => "invalid_credentials",
+        IdentityError.SessionInvalid => "session_invalid",
+        IdentityError.AccountDisabled => "account_disabled",
+        IdentityError.Storage => "storage_unavailable",
+        IdentityError.Internal => "internal_error",
+    }
+}

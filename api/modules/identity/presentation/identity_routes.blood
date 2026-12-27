@@ -1,0 +1,16 @@
+namespace identity;
+
+/// Route ids 100-199 belong to the identity module.
+pub const ROUTE_REGISTER: u32 = 100u32
+pub const ROUTE_LOGIN: u32 = 101u32
+pub const ROUTE_LOGOUT: u32 = 102u32
+pub const ROUTE_ME: u32 = 103u32
+
+pub fn register_identity_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/auth/register", ROUTE_REGISTER)?
+    b.add(.Post, "/v1/auth/login", ROUTE_LOGIN)?
+    b.add(.Post, "/v1/auth/logout", ROUTE_LOGOUT)?
+    b.add(.Get, "/v1/me", ROUTE_ME)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 100u32 && route_id < 200u32 }

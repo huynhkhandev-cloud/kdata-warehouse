@@ -1,0 +1,13 @@
+namespace identity;
+
+@derive(std.Json)
+pub struct RegisterRequestBody { pub email: str, pub password: str, pub display_name: str }
+
+@derive(std.Json)
+pub struct LoginRequestBody { pub email: str, pub password: str }
+
+@derive(std.Json)
+pub struct UserResponseBody { pub id: str, pub email: str, pub display_name: str }
+
+@derive(std.Json)
+pub struct LoginResponseBody { pub token: str, pub user_id: str }

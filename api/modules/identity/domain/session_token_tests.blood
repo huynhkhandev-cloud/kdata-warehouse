@@ -1,0 +1,9 @@
+namespace identity;
+
+test "a token hash is stable, 64 hex characters, and differs from the token" {
+    let h = hash_session_token("secret")
+    assert h.len() == 64
+    assert h == hash_session_token("secret")
+    assert h != hash_session_token("Secret")
+    assert h != "secret"
+}

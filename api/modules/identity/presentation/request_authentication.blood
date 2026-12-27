@@ -1,0 +1,8 @@
+namespace identity;
+
+/// Resolves the caller from the `Authorization: Bearer` header. Other modules call this at
+/// the edge of every protected route; it never trusts a client-supplied user id.
+pub fn authenticate_request(req: http.Request) -> AuthenticatedUser needs { sql.Db } fails { IdentityError } {
+    let .Some(token) = req.bearer() else { fail IdentityError.SessionInvalid }
+    resolve_session(token)?
+}

@@ -1,0 +1,6 @@
+namespace identity;
+
+/// One place that turns identity failures into the platform's error response shape.
+pub fn identity_error_response(error: IdentityError) -> http.Response {
+    http.Response.error_json(http_status_of(error), error_code_of(error), "identity request failed")
+}
