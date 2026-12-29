@@ -76,3 +76,32 @@ pub fn delete_dashboard(workspace_id: str, actor_id: str, dashboard_id: str) -> 
     }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dashboard.delete", target: dashboard_id.clone(), detail: "" }) catch { _ => fail AnalyticsError.Storage }
 }
+
+fn update_in_transaction(workspace_id: str, actor_id: str, dashboard_id: str, name: str, metric_ids: Vec<str>) -> () needs { sql.Db, std.sys.Random } fails { AnalyticsError, sql.Error } {
+    if !rename_dashboard_row(workspace_id.clone(), dashboard_id.clone(), name.clone())? { fail AnalyticsError.NotFound }
+    delete_dashboard_items(dashboard_id.clone())?
+    for i in 0..metric_ids.len() {
+        let found = find_metric(workspace_id, metric_ids[i])?
+        let .Some(_) = found else { fail AnalyticsError.NotFound }
+        insert_dashboard_item(dashboard_id, metric_ids[i], i.to_i64())?
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dashboard.update", target: dashboard_id.clone(), detail: name.clone() }) catch { _ => fail AnalyticsError.Storage }
+}
+
+/// Replaces a dashboard's name and its ordered metric list in one transaction, under the same
+/// rules as creating one. A metric of another workspace rolls the whole change back.
+pub fn update_dashboard(workspace_id: str, actor_id: str, dashboard_id: str, name: str, metric_ids: Vec<str>) -> () needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
+    let trimmed = name.trim()
+    if trimmed.len() == 0 || trimmed.len() > 120 || metric_ids.len() == 0 || metric_ids.len() > MAX_DASHBOARD_METRICS { fail AnalyticsError.InvalidMetric }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { update_in_transaction(workspace_id.clone(), actor_id.clone(), dashboard_id.clone(), trimmed.clone(), metric_ids.clone())? }
+        })?
+    } catch {
+        AnalyticsError.NotFound => fail AnalyticsError.NotFound,
+        AnalyticsError.Internal => fail AnalyticsError.Internal,
+        sql.Error.UniqueViolation => fail AnalyticsError.DuplicateMetric,
+        _ => fail AnalyticsError.Storage,
+    }
+}

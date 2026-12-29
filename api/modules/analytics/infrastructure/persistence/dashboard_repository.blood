@@ -34,3 +34,9 @@ pub fn delete_dashboard_row(workspace_id: str, id: str) -> bool needs { sql.Db }
     let changed = sql"DELETE FROM analytics.dashboards WHERE workspace_id = $workspace_id AND id = $id".exec()?
     changed == 1
 }
+
+/// Renames a dashboard; false when it is not in the workspace. A taken name raises UniqueViolation.
+pub fn rename_dashboard_row(workspace_id: str, id: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE analytics.dashboards SET name = $name WHERE workspace_id = $workspace_id AND id = $id".exec()?
+    changed == 1
+}

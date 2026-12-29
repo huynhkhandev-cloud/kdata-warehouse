@@ -156,3 +156,45 @@ test "a metric's definition can be replaced under the same rules as defining" {
         }
     }
 }
+
+test "a dashboard can be renamed and its metric list replaced atomically" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let other = "other-${tag}"
+            let ws = workspaces.create_workspace(owner, "Ud", "ud-${tag}")?
+            let other_ws = workspaces.create_workspace(other, "Ux", "ux-${tag}")?
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "amount", type_name: "decimal", sensitive: false }]
+            let ds = catalog.define_dataset(ws, owner, "d", "", cols.clone())?
+            let other_ds = catalog.define_dataset(other_ws, other, "d", "", cols)?
+            let _ = warehouse.load_rows(ws, owner, ds.clone(), [warehouse.RowInput { cells: ["2"] }, warehouse.RowInput { cells: ["3"] }])?
+            let rows = define_metric(ws, owner, "rows", ds.clone(), "count", "", "", "")?
+            let total = define_metric(ws, owner, "total", ds.clone(), "sum", "amount", "", "")?
+            let foreign = define_metric(other_ws, other, "theirs", other_ds, "count", "", "", "")?
+            let dash = create_dashboard(ws, owner, "Old", [rows.clone()])?
+            let second = create_dashboard(ws, owner, "Taken", [rows.clone()])?
+            update_dashboard(ws, owner, dash.clone(), "  New ", [total.clone(), rows.clone()])?
+            let view = read_dashboard(ws, owner, dash.clone())?
+            assert view.name == "New"
+            assert view.values.len() == 2
+            assert view.values[0].metric_name == "total" && view.values[0].value == "5"
+            assert view.values[1].metric_name == "rows"
+            let leak = try { update_dashboard(ws, owner, dash.clone(), "Leak", [foreign])?; AnalyticsError.Internal } catch { e => e }
+            assert leak == AnalyticsError.NotFound
+            let kept = read_dashboard(ws, owner, dash.clone())?
+            assert kept.name == "New" && kept.values.len() == 2
+            let dup = try { update_dashboard(ws, owner, dash.clone(), "Taken", [rows.clone()])?; AnalyticsError.Internal } catch { e => e }
+            assert dup == AnalyticsError.DuplicateMetric
+            assert read_dashboard(ws, owner, dash.clone())?.values.len() == 2
+            let empty = try { update_dashboard(ws, owner, dash.clone(), "X", [])?; AnalyticsError.Internal } catch { e => e }
+            assert empty == AnalyticsError.InvalidMetric
+            let missing = try { update_dashboard(ws, owner, "nope", "X", [rows.clone()])?; AnalyticsError.Internal } catch { e => e }
+            assert missing == AnalyticsError.NotFound
+            let outsider = try { update_dashboard(ws, "nobody", dash.clone(), "X", [rows.clone()])?; AnalyticsError.Internal } catch { e => e }
+            assert outsider == AnalyticsError.NotFound
+            let _ = second
+        }
+    }
+}
