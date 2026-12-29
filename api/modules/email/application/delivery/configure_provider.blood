@@ -50,3 +50,16 @@ pub fn configure_cloudflare(master_key: [u8], workspace_id: str, actor_id: str, 
     replace_provider_config(id.clone(), workspace_id.clone(), "cloudflare", account_id, sender, sealed) catch { _ => fail EmailError.Storage }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.provider.configure", target: id.clone(), detail: "cloudflare" }) catch { _ => fail EmailError.Storage }
 }
+
+/// Removes the workspace's own email provider so it sends through the default again. Owners and
+/// admins only. No plan switch is needed, so a workspace that fell back to Free can still remove it.
+pub fn remove_provider(workspace_id: str, actor_id: str) -> () needs { sql.Db, std.sys.Random } fails { EmailError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.UpdateWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail EmailError.Suppressed,
+        workspaces.WorkspaceError.NotFound => fail EmailError.TemplateNotFound,
+        _ => fail EmailError.Storage,
+    }
+    let removed = disable_active_provider_config(workspace_id.clone()) catch { _ => fail EmailError.Storage }
+    if !removed { fail EmailError.TemplateNotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "email.provider.remove", target: workspace_id.clone(), detail: "" }) catch { _ => fail EmailError.Storage }
+}

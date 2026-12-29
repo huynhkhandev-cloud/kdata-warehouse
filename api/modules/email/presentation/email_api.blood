@@ -31,11 +31,13 @@ pub const ROUTE_READ_TEMPLATE: u32 = 905u32
 pub const ROUTE_READ_PROVIDER: u32 = 906u32
 pub const ROUTE_CONFIGURE_CLOUDFLARE: u32 = 907u32
 pub const ROUTE_RESET_TEMPLATE: u32 = 908u32
+pub const ROUTE_REMOVE_PROVIDER: u32 = 909u32
 
 pub fn register_email_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/emails", ROUTE_SEND_EMAIL)?
     b.add(.Put, "/v1/workspaces/{id}/email-provider", ROUTE_CONFIGURE_PROVIDER)?
     b.add(.Get, "/v1/workspaces/{id}/email-provider", ROUTE_READ_PROVIDER)?
+    b.add(.Delete, "/v1/workspaces/{id}/email-provider", ROUTE_REMOVE_PROVIDER)?
     b.add(.Put, "/v1/workspaces/{id}/email-provider/cloudflare", ROUTE_CONFIGURE_CLOUDFLARE)?
     b.add(.Put, "/v1/workspaces/{id}/email-provider/http", ROUTE_CONFIGURE_HTTP_PROVIDER)?
     b.add(.Get, "/v1/workspaces/{id}/emails", ROUTE_LIST_DELIVERIES)?
@@ -73,6 +75,10 @@ pub fn handle_email_request(req: http.Request, master_key: [u8]) -> http.Respons
     if req.route_id() == ROUTE_CONFIGURE_CLOUDFLARE {
         let body = try { req.json<ConfigureCloudflareBody>()? } catch { http.Answered { answer } => return answer }
         try { configure_cloudflare(master_key, workspace_id, caller.user_id, body.from_address, body.account_id, body.token)? } catch { e => return error_response(e) }
+        return http.Response.no_content()
+    }
+    if req.route_id() == ROUTE_REMOVE_PROVIDER {
+        try { remove_provider(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
         return http.Response.no_content()
     }
     if req.route_id() == ROUTE_READ_PROVIDER {

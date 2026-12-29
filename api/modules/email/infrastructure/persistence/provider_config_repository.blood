@@ -19,3 +19,9 @@ pub struct DeliveryContent { pub recipient: str, pub subject: str, pub html_body
 pub fn find_delivery_content(id: str) -> Option<DeliveryContent> needs { sql.Db } fails { sql.Error } {
     sql"SELECT recipient, subject, html_body, text_body FROM email.deliveries WHERE id = $id".query_opt<DeliveryContent>()?
 }
+
+/// Turns the active configuration off, keeping the row; false when none was active.
+pub fn disable_active_provider_config(workspace_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE email.provider_configs SET enabled = false WHERE workspace_id = $workspace_id AND enabled".exec()?
+    changed > 0
+}

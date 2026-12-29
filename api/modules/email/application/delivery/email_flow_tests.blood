@@ -95,3 +95,26 @@ test "a member's template is saved, read back and used; others cannot read or wr
     }
 }
 
+
+test "an owner can remove the workspace's own provider, once, and a member cannot" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Rm", "rm-${tag}")?
+            replace_provider_config(kernel.new_identifier()?, ws.clone(), "postmark", "", "a@example.com", "sealed")?
+            assert read_provider_view(ws.clone(), owner.clone())?.configured
+            let stranger = try { remove_provider(ws.clone(), "nobody")?; EmailError.Internal } catch { e => e }
+            assert stranger == EmailError.TemplateNotFound
+            remove_provider(ws.clone(), owner.clone())?
+            assert !read_provider_view(ws.clone(), owner.clone())?.configured
+            let again = try { remove_provider(ws.clone(), owner.clone())?; EmailError.Internal } catch { e => e }
+            assert again == EmailError.TemplateNotFound
+            let trail = audit.list_events_for_reader(ws.clone(), 20)?
+            let seen = false
+            for e in trail { if e.action == "email.provider.remove" { seen = true } }
+            assert seen
+        }
+    }
+}
