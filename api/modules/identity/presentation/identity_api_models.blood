@@ -20,3 +20,6 @@ pub struct SessionLine { pub id: str, pub created_at: str, pub expires_at: str }
 
 @derive(std.Json)
 pub struct SessionListBody { pub sessions: Vec<SessionLine> }
+
+@derive(std.Json)
+pub struct UpdateProfileBody { pub display_name: str }

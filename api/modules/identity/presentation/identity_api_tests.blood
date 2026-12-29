@@ -222,3 +222,29 @@ test "one session can be revoked by its owner and not by anyone else" {
     }
 }
 
+
+test "a user can replace their display name, within the same limits as registration" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            provide { IdentityTestApp } {
+                let email = "user-${kernel.new_identifier()?}@example.com"
+                let registered = http.call(.Post, "/v1/auth/register", "", register_body(email))
+                assert registered.status == 201u16
+                let ok = http.call(.Post, "/v1/auth/login", "", login_body(email, "correct horse battery"))
+                let login = std.json.decode<LoginResponseBody>(std.bytes.to_str(ok.body.as_bytes())?)?
+                let auth = "Authorization: Bearer ${login.token}"
+
+                let anonymous = http.call(.Put, "/v1/me", "", "{\"display_name\":\"X\"}")
+                assert anonymous.status == 401u16
+                let empty = http.call(.Put, "/v1/me", auth, "{\"display_name\":\"   \"}")
+                assert empty.status == 422u16
+                let changed = http.call(.Put, "/v1/me", auth, "{\"display_name\":\"  Grace Hopper \"}")
+                assert changed.status == 200u16
+                let me = http.call(.Get, "/v1/me", auth)
+                let body = std.json.decode<UserResponseBody>(std.bytes.to_str(me.body.as_bytes())?)?
+                assert body.display_name == "Grace Hopper" && body.email == email
+            }
+        }
+    }
+}

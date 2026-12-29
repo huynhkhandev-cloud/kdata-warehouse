@@ -9,12 +9,14 @@ pub const ROUTE_CHANGE_PASSWORD: u32 = 104u32
 pub const ROUTE_LOGOUT_ALL: u32 = 105u32
 pub const ROUTE_LIST_SESSIONS: u32 = 106u32
 pub const ROUTE_REVOKE_SESSION: u32 = 107u32
+pub const ROUTE_UPDATE_PROFILE: u32 = 108u32
 
 pub fn register_identity_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/auth/register", ROUTE_REGISTER)?
     b.add(.Post, "/v1/auth/login", ROUTE_LOGIN)?
     b.add(.Post, "/v1/auth/logout", ROUTE_LOGOUT)?
     b.add(.Get, "/v1/me", ROUTE_ME)?
+    b.add(.Put, "/v1/me", ROUTE_UPDATE_PROFILE)?
     b.add(.Post, "/v1/me/password", ROUTE_CHANGE_PASSWORD)?
     b.add(.Post, "/v1/auth/logout-all", ROUTE_LOGOUT_ALL)?
     b.add(.Get, "/v1/me/sessions", ROUTE_LIST_SESSIONS)?

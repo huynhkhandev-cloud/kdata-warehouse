@@ -1,0 +1,10 @@
+namespace identity;
+
+/// Replaces a user's display name, trimmed, with the same 1-100 length rule as registration.
+/// Returns the stored name. The email and sessions are untouched.
+pub fn update_display_name_of_user(user_id: str, raw_display_name: str) -> str needs { sql.Db } fails { IdentityError } {
+    let display_name = raw_display_name.trim().clone()
+    if display_name.len() == 0 || display_name.len() > MAX_DISPLAY_NAME_LENGTH { fail IdentityError.InvalidDisplayName }
+    update_display_name(user_id, display_name.clone()) catch { _ => fail IdentityError.Storage }
+    display_name
+}

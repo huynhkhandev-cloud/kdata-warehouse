@@ -24,3 +24,7 @@ pub fn find_user_by_id(id: str) -> Option<UserRecord> needs { sql.Db } fails { s
 pub fn update_password_hash(id: str, password_hash: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE identity.users SET password_hash = $password_hash WHERE id = $id".exec()?
 }
+
+pub fn update_display_name(id: str, display_name: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE identity.users SET display_name = $display_name WHERE id = $id".exec()?
+}

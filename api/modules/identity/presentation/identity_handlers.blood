@@ -23,6 +23,13 @@ fn me_handler(req: http.Request) -> http.Response needs { sql.Db } {
     http.Response.json(200u16, UserResponseBody { id: user.user_id, email: user.email, display_name: user.display_name })
 }
 
+fn update_profile_handler(req: http.Request) -> http.Response needs { sql.Db } {
+    let caller = try { authenticate_request(req)? } catch { e => return identity_error_response(e) }
+    let body = try { req.json<UpdateProfileBody>()? } catch { http.Answered { answer } => return answer }
+    let stored = try { update_display_name_of_user(caller.user_id.clone(), body.display_name)? } catch { e => return identity_error_response(e) }
+    http.Response.json(200u16, UserResponseBody { id: caller.user_id, email: caller.email, display_name: stored })
+}
+
 fn change_password_handler(req: http.Request, cost: PasswordHashCost) -> http.Response needs { sql.Db, std.sys.Random } {
     let caller = try { authenticate_request(req)? } catch { e => return identity_error_response(e) }
     let body = try { req.json<ChangePasswordBody>()? } catch { http.Answered { answer } => return answer }
@@ -59,6 +66,7 @@ pub fn handle_identity_request(req: http.Request, cost: PasswordHashCost) -> htt
         ROUTE_LOGIN => login_handler(req, cost),
         ROUTE_LOGOUT => logout_handler(req),
         ROUTE_ME => me_handler(req),
+        ROUTE_UPDATE_PROFILE => update_profile_handler(req),
         ROUTE_LOGOUT_ALL => logout_all_handler(req),
         ROUTE_LIST_SESSIONS => list_sessions_handler(req),
         ROUTE_REVOKE_SESSION => revoke_session_handler(req),
