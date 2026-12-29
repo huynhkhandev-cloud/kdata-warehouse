@@ -198,3 +198,29 @@ test "a dashboard can be renamed and its metric list replaced atomically" {
         }
     }
 }
+
+test "one metric reads back with its definition in current column names" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Rd", "rd-${tag}")?
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "item", type_name: "text", sensitive: false }, catalog.ColumnSpec { name: "amount", type_name: "decimal", sensitive: false }]
+            let ds = catalog.define_dataset(ws, owner, "sales", "", cols)?
+            let counted = define_metric(ws, owner, "rows", ds, "count", "", "", "")?
+            let summed = define_metric(ws, owner, "total", ds, "sum", "amount", "item", "a")?
+            let c = read_metric(ws, owner, counted.clone())?
+            assert c.aggregation == "count" && c.column == "" && c.filter_column == "" && c.dataset_id == ds
+            let s = read_metric(ws, owner, summed.clone())?
+            assert s.column == "amount" && s.filter_column == "item" && s.filter_value == "a"
+            catalog.rename_column(ws, owner, ds, "amount", "price")?
+            let renamed = read_metric(ws, owner, summed.clone())?
+            assert renamed.column == "price"
+            let missing = try { read_metric(ws, owner, "nope")?; AnalyticsError.Internal } catch { e => e }
+            assert missing == AnalyticsError.NotFound
+            let stranger = try { read_metric(ws, "nobody", summed.clone())?; AnalyticsError.Internal } catch { e => e }
+            assert stranger == AnalyticsError.NotFound
+        }
+    }
+}

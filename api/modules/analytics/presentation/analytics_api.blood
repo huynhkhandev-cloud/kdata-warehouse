@@ -7,6 +7,9 @@ pub struct DefineMetricBody { pub name: str, pub dataset_id: str, pub aggregatio
 pub struct MetricBody { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str }
 
 @derive(std.Json)
+pub struct MetricDefinitionBody { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str, pub column: str, pub filter_column: str, pub filter_value: str }
+
+@derive(std.Json)
 pub struct MetricListBody { pub metrics: Vec<MetricBody> }
 
 @derive(std.Json)
@@ -49,6 +52,7 @@ pub const ROUTE_DELETE_METRIC: u32 = 1308u32
 pub const ROUTE_RENAME_METRIC: u32 = 1309u32
 pub const ROUTE_REDEFINE_METRIC: u32 = 1310u32
 pub const ROUTE_UPDATE_DASHBOARD: u32 = 1311u32
+pub const ROUTE_READ_METRIC: u32 = 1312u32
 
 @derive(http.Query)
 pub struct PageQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
@@ -72,6 +76,7 @@ pub fn register_analytics_routes(mut b: http.RouterBuilder) fails { http.RouteCo
     b.add(.Put, "/v1/workspaces/{id}/metrics/{metric}", ROUTE_RENAME_METRIC)?
     b.add(.Put, "/v1/workspaces/{id}/metrics/{metric}/definition", ROUTE_REDEFINE_METRIC)?
     b.add(.Put, "/v1/workspaces/{id}/dashboards/{dashboard}", ROUTE_UPDATE_DASHBOARD)?
+    b.add(.Get, "/v1/workspaces/{id}/metrics/{metric}", ROUTE_READ_METRIC)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 1300u32 && route_id < 1400u32 }
@@ -164,6 +169,11 @@ pub fn handle_analytics_request(req: http.Request) -> http.Response needs { sql.
             let body = try { req.json<RedefineMetricBody>()? } catch { http.Answered { answer } => return answer }
             try { redefine_metric(workspace_id, caller.user_id, metric_id, body.aggregation, body.column, body.filter_column, body.filter_value)? } catch { e => return error_response(e) }
             http.Response.no_content()
+        },
+        ROUTE_READ_METRIC => {
+            let .Some(metric_id) = req.param(1) else { return error_response(AnalyticsError.NotFound) }
+            let m = try { read_metric(workspace_id, caller.user_id, metric_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, MetricDefinitionBody { id: m.id.clone(), name: m.name.clone(), dataset_id: m.dataset_id.clone(), aggregation: m.aggregation.clone(), column: m.column.clone(), filter_column: m.filter_column.clone(), filter_value: m.filter_value.clone() })
         },
         _ => http.Response.error_json(404u16, "not_found", "route not found"),
     }

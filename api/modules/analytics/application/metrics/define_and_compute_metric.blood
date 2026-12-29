@@ -117,3 +117,21 @@ pub fn redefine_metric(workspace_id: str, actor_id: str, metric_id: str, aggrega
     if !changed { fail AnalyticsError.NotFound }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "metric.redefine", target: metric_id.clone(), detail: resolved.aggregation.clone() }) catch { _ => fail AnalyticsError.Storage }
 }
+
+pub struct MetricDefinition { pub id: str, pub name: str, pub dataset_id: str, pub aggregation: str, pub column: str, pub filter_column: str, pub filter_value: str }
+
+/// Reads one metric with its definition spelled in column names, resolved from the dataset's
+/// current columns, so a renamed column shows under its new name. Any member may read it.
+pub fn read_metric(workspace_id: str, actor_id: str, metric_id: str) -> MetricDefinition needs { sql.Db } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace)?
+    let found = find_metric(workspace_id.clone(), metric_id) catch { _ => fail AnalyticsError.Storage }
+    let .Some(metric) = found else { fail AnalyticsError.NotFound }
+    let columns = catalog.list_columns(workspace_id, metric.dataset_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    let column = ""
+    let filter_column = ""
+    for i in 0..columns.len() {
+        if i.to_i64() == metric.column_index { column = columns[i].name.clone() }
+        if i.to_i64() == metric.filter_index { filter_column = columns[i].name.clone() }
+    }
+    MetricDefinition { id: metric.id.clone(), name: metric.name.clone(), dataset_id: metric.dataset_id.clone(), aggregation: metric.aggregation.clone(), column: column, filter_column: filter_column, filter_value: metric.filter_value.clone() }
+}
