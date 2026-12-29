@@ -76,3 +76,22 @@ pub fn update_dataset(workspace_id: str, actor_id: str, dataset_id: str, raw_nam
     if !changed { fail CatalogError.NotFound }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.update", target: dataset_id.clone(), detail: name.clone() }) catch { _ => fail CatalogError.Storage }
 }
+
+/// Renames a column. Editors and above. Allowed even when the dataset has rows, because rows,
+/// metrics and copy steps all address columns by position; the type and flags do not change.
+pub fn rename_column(workspace_id: str, actor_id: str, dataset_id: str, column: str, raw_new_name: str) -> () needs { sql.Db, std.sys.Random } fails { CatalogError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail CatalogError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail CatalogError.NotFound,
+        _ => fail CatalogError.Storage,
+    }
+    let known = dataset_exists(workspace_id.clone(), dataset_id.clone()) catch { _ => fail CatalogError.Storage }
+    if !known { fail CatalogError.NotFound }
+    let new_name = validate_identifier(raw_new_name) catch { _ => fail CatalogError.InvalidColumn }
+    let changed = try { rename_column_row(dataset_id.clone(), column.clone(), new_name.clone())? } catch {
+        sql.Error.UniqueViolation => fail CatalogError.DuplicateColumn,
+        _ => fail CatalogError.Storage,
+    }
+    if !changed { fail CatalogError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.column.rename", target: dataset_id.clone(), detail: "${column} -> ${new_name}" }) catch { _ => fail CatalogError.Storage }
+}

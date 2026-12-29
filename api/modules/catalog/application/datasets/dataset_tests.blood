@@ -83,3 +83,34 @@ test "a dataset can be renamed and described again, but not onto a taken name or
     }
 }
 
+
+test "a column can be renamed even with rows, but not onto a taken name" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Rc", "rc-${tag}")?
+            let cols: Vec<ColumnSpec> = [ColumnSpec { name: "item", type_name: "text", sensitive: false }, ColumnSpec { name: "qty", type_name: "integer", sensitive: true }]
+            let ds = define_dataset(ws.clone(), owner.clone(), "stock", "", cols)?
+            let _ = warehouse.load_rows(ws.clone(), owner.clone(), ds.clone(), [warehouse.RowInput { cells: ["a", "2"] }])?
+            rename_column(ws.clone(), owner.clone(), ds.clone(), "qty", "  Count ")?
+            let d = read_workspace_dataset(ws.clone(), owner.clone(), ds.clone())?
+            assert d.columns.len() == 2 && d.columns[1].name == "count" && d.columns[1].type == "integer" && d.columns[1].sensitive
+            let taken = try { rename_column(ws.clone(), owner.clone(), ds.clone(), "count", "item")?; CatalogError.Internal } catch { e => e }
+            assert taken == CatalogError.DuplicateColumn
+            let bad = try { rename_column(ws.clone(), owner.clone(), ds.clone(), "count", "9 bad")?; CatalogError.Internal } catch { e => e }
+            assert bad == CatalogError.InvalidColumn
+            let unknown = try { rename_column(ws.clone(), owner.clone(), ds.clone(), "qty", "x")?; CatalogError.Internal } catch { e => e }
+            assert unknown == CatalogError.NotFound
+            let no_dataset = try { rename_column(ws.clone(), owner.clone(), "nope", "count", "x")?; CatalogError.Internal } catch { e => e }
+            assert no_dataset == CatalogError.NotFound
+            let stranger = try { rename_column(ws.clone(), "nobody", ds.clone(), "count", "x")?; CatalogError.Internal } catch { e => e }
+            assert stranger == CatalogError.NotFound
+            let trail = audit.list_events_for_reader(ws.clone(), 20)?
+            let seen = false
+            for e in trail { if e.action == "dataset.column.rename" && e.detail == "qty -> count" { seen = true } }
+            assert seen
+        }
+    }
+}

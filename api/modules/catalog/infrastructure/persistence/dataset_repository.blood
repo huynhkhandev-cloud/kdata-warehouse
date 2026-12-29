@@ -78,3 +78,11 @@ pub fn purge_workspace_catalog(workspace_id: str) -> () needs { sql.Db } fails {
     let _ = sql"DELETE FROM catalog.columns WHERE dataset_id IN (SELECT id FROM catalog.datasets WHERE workspace_id = $workspace_id)".exec()?
     let _ = sql"DELETE FROM catalog.datasets WHERE workspace_id = $workspace_id".exec()?
 }
+
+/// Renames one column of a dataset; false when the dataset has no such column. A name another
+/// column already holds raises UniqueViolation. Cells, metrics and copy steps refer to columns by
+/// position, so nothing else changes.
+pub fn rename_column_row(dataset_id: str, name: str, new_name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE catalog.columns SET name = $new_name WHERE dataset_id = $dataset_id AND name = $name".exec()?
+    changed == 1
+}

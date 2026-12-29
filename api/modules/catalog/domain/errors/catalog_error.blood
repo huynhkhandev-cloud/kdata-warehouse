@@ -1,13 +1,14 @@
 namespace catalog;
 
 @derive(Copy, Eq, Show)
-pub enum CatalogError { InvalidName, InvalidColumn, DuplicateDataset, Forbidden, NotFound, Storage, Internal }
+pub enum CatalogError { InvalidName, InvalidColumn, DuplicateDataset, DuplicateColumn, Forbidden, NotFound, Storage, Internal }
 
 pub fn catalog_http_status(e: CatalogError) -> u16 {
     match e {
         CatalogError.InvalidName => 422u16,
         CatalogError.InvalidColumn => 422u16,
         CatalogError.DuplicateDataset => 409u16,
+        CatalogError.DuplicateColumn => 409u16,
         CatalogError.Forbidden => 403u16,
         CatalogError.NotFound => 404u16,
         CatalogError.Storage => 503u16,
