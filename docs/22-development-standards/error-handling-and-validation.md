@@ -37,3 +37,17 @@ Each module defines a typed `Error` (Blood style: `Error` for the package contra
 | Domain | invariants of entities/value objects | constructors returning errors; no invalid object exists |
 | Persistence | constraints | DB |
 | Frontend | immediate feedback | schemas in `features/<x>/schemas/` mirroring API contract (generated from OpenAPI where possible **[R]**) |
+
+## What the running backend returns
+
+The problem-details shape above is the target. The current backend answers errors as `{"error": {"code", "message"}}` through `http.Response.error_json(status, code, message)`, with no `request_id`, `fields` or `Retry-After` yet **[V]**. Identity and workspaces return specific codes; the other modules return one code per module and rely on the HTTP status. The full tables are in [error codes](../13-backend/error-codes.md).
+
+| Rule above | Status in code |
+|---|---|
+| Typed module errors, mapped at the boundary | done: each module has an error enum and a `*_http_status` mapper |
+| Quota errors carry `dimension`, `limit`, `used` | not yet; the seven quota outcomes map only to status codes (200, 200, 403, 402, 402, 403, 503) |
+| `202` only when durably queued | returned for starting a pipeline run and for requesting an AI draft; both return the new id |
+| Validation at presentation, application, domain, database | done; request validators live beside the handlers, invariants in domain policies, constraints in migrations |
+| Frontend schemas mirror the API | `features/<x>/schemas`, hand written (no OpenAPI generation yet) |
+
+Gap to close: add `request_id` to every error body and log line, and add field-level errors for validation failures, before the console is built.

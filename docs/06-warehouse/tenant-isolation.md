@@ -34,3 +34,17 @@ Phase 1–3: warehouse database `kdata_wh_01`; cap on schemas per database confi
 ## Verification
 
 A mandatory suite creates two workspaces with adversarial data and asserts that no API, gateway query (including crafted SQL), semantic query, AI-generated SQL, pipeline task, export or file path can read or write the other's data ([security testing](../20-testing/testing-strategy.md#security-tests)). It is a release gate.
+
+## What the running backend does today
+
+The recommendation above is the target. The current build uses **option A in a restricted form**, and only for the small row store that backs the temporary UI **[V]**:
+
+| Aspect | Today |
+|---|---|
+| Storage | one table, `warehouse.rows`, in the operational PostgreSQL database; cells are a JSON array of strings |
+| Tenant key | every row carries `workspace_id`; reads go through `read_dataset_rows_page(workspace, actor, dataset, limit, offset)` which first checks that the actor may view that workspace's dataset |
+| Customer SQL | none exists; no gateway, so the SQL-injection and catalog-leak controls above have nothing to apply to yet |
+| Per-workspace schemas, roles, `warehouse_target` | not built |
+| Isolation test | module tests cover role checks; the adversarial two-workspace suite described under Verification is not written |
+
+Consequences: a missed `workspace_id` predicate would leak rows, which is exactly the weakness the table marks for option A. Until the gateway exists, every new query on `warehouse.*`, `catalog.*` and `analytics.*` must filter by `workspace_id` and be reviewed for it ([technical debt](../01-discovery/technical-debt.md#debt-in-this-repository)). Moving to option B/D is required before any customer-written SQL is accepted.

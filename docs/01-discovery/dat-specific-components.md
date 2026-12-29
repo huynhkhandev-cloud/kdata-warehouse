@@ -14,3 +14,7 @@ These are tied to DAT's business, systems or Azure estate and must not appear in
 | Azure operations | Bicep, ADF triggers, Databricks bundle, Jenkins/Azure DevOps pipelines | See [azure-dependency-inventory](azure-dependency-inventory.md) |
 
 Rule for contributors: anything that names a DAT business entity, DAT host, DAT table or DAT formula is excluded. Generic mechanics extracted from such code are re-expressed in the [connector framework](../05-data-platform/connector-framework.md) and [transformation engine](../05-data-platform/execution-and-transformation.md).
+
+## Check on the new code
+
+A search of `api/`, `app/` and `platform/` for the DAT hostnames, the storage-account fallback, SAP view names and `CDC_SOURCE_DATABASES` finds no match **[V]**. Re-run the search before each release; a match is a defect, not a configuration choice.

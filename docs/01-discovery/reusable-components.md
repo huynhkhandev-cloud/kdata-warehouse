@@ -24,3 +24,14 @@ What is carried forward as **design knowledge**. No DAT source file is copied; t
 - `dashboard-builder` PBIR generation and Power BI publish/refresh (replaced by the native canvas).
 - ADF, Databricks and Synapse clients.
 - Seed scripts that hardcode DAT business configs (`seedHrm*`, `seedCrm*`, `seedFinance*`, and so on).
+
+## What is already carried into the code
+
+| Idea | Present in `api/` |
+|---|---|
+| Config values validated at start-up | yes: `runtime_config.blood` rejects a bad `KDATA_MASTER_KEY` and a non-numeric port or interval ([configuration](../13-backend/configuration.md)) |
+| Database-time leases and a queue with retry | partly: `outbox.jobs` is claimed with `FOR UPDATE SKIP LOCKED` and `run_after <= now()`, and attempts are counted; there is no lease expiry, so a job left `running` after a crash is not reclaimed |
+| Persisted runs and step events | yes: `pipelines.runs` and `pipelines.run_events` |
+| Audit log as a cross-cutting module | yes: `audit` |
+| A test that fails on cloud network use | no |
+| Asset-graph dependency resolver, CDC, watermark proof, API retry and spill, Bronze to Silver options | no: design only |

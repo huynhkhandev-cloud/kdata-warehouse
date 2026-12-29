@@ -34,3 +34,18 @@ Logic-less subset: `{{ var }}` (HTML-escaped by default), `{{{ var }}}` unsafe i
 | Versioning | Template version recorded on each delivery for audit |
 
 Integration: [Cloudflare email](../16-integrations/cloudflare-email.md); events from [outbox](outbox-and-queue.md).
+
+## Implemented in the backend
+
+The renderer is `render_template` in `api/modules/email/domain/policies/template_renderer.blood` **[V]**. It is a deliberate subset of the design above:
+
+| Aspect | Design (above) | Running code |
+|---|---|---|
+| Syntax | `{{ var }}`, `if`, `each`, `t`, partials | only `{{name}}` substitution; whitespace inside the braces is trimmed |
+| Variable check | validated against `variables_schema` | every placeholder must be in the category's allowed list, else `UnknownVariable` |
+| Missing value | permanent job failure | `MissingVariable` error |
+| Broken braces | not specified | `{{` with no closing `}}` fails as `MalformedTemplate` |
+| Escaping | escape-all in HTML | `& < > " '` are escaped when `html` is true; the plain-text part is not escaped |
+| Storage | files under `api/modules/email/templates` | templates are tenant-authored and stored in `email.templates`; see [data dictionary](../18-database/data-dictionary.md) |
+
+Allowed variables seen in the unit tests are `workspace.name` and `user.name`. A value such as `Acme <b>&</b>` renders as `Acme &lt;b&gt;&amp;&lt;/b&gt;` in HTML and unchanged in text. The sender, `send_email.blood`, calls the renderer for both parts before a message is queued. Conditionals, loops, translated fragments and partials are not built; add them only with a decision record.

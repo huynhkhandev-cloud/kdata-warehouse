@@ -4,26 +4,44 @@ What exists in the repository, verified by running the commands in [development.
 
 ## Verified toolchain facts
 
-Blood 0.0.22 (pre-alpha, unaudited crypto/TLS per its own docs) is installed locally; `blood check`, `blood lint`, `blood test` work on this repository **[V: executed]**. Not yet verified: HTTP server framework, PostgreSQL access from application code, migrations, background workers (spikes S1–S10 in [Blood feasibility](../13-backend/blood-feasibility.md)). Backend implementation beyond pure domain logic is blocked on those spikes; see the blocker list below.
+Blood 0.0.22 (pre-alpha, unaudited crypto/TLS per its own docs) is installed locally; `blood check`, `blood lint`, `blood test` work on this repository **[V: executed]**. PostgreSQL access (`sql.pg`), the HTTP server and client, migrations and the background worker now work on `develop` (see the log below); the earlier spike questions in [Blood feasibility](../13-backend/blood-feasibility.md) remain open only for SMTP and for audited crypto and TLS.
 
-## Implemented
+## Snapshot (counted from the code on `develop`)
 
-| Area | What | Tests |
+| Measure | Value |
+|---|---|
+| Backend modules | 16: ai, analytics, audit, catalog, commercial, data_sources, email, identity, kernel, outbox, pipelines, platform_admin, quotas, testing_support, warehouse, workspaces |
+| HTTP routes | 96 registered ([api-reference](../13-backend/api-reference.md)) |
+| Database tables | 35 in 14 schemas ([data-dictionary](../18-database/data-dictionary.md)) |
+| Backend checks | `blood check` passes, `blood lint` 0 findings, 163 of 163 tests pass |
+| Process commands | `migrate`, `serve`, `work`, `work-once`, `grant-operator` ([configuration](../13-backend/configuration.md)) |
+| Customer UI (`/app`) | temporary UI: sign-up, sign-in, workspaces, datasets with columns and rows, metrics, dashboards; verified end to end against the real backend; not yet committed |
+| `/platform` | shell only |
+
+## Module status
+
+| Module | State | Main gap |
 |---|---|---|
-| `api/modules/workspaces` | ownership slot counting by status and the limit decision (default 3, soft-deleted frees a slot, membership never counted) | 7 Blood tests |
-| `api/modules/quotas` | bucket reserve/commit/release arithmetic with no over-commit; seven-outcome decision policy; independent buckets; HTTP mapping | 16 Blood tests |
-| `app` | feature-folder shell; `usage-management` quota-denial parsing and notice | 3 Vitest tests |
-| `platform` | feature-folder shell; plan version lifecycle rules | 2 Vitest tests |
-| Tooling | Prettier, oxlint, TypeScript, Husky hooks, commitlint, secret scan, docs link check, CI workflows | hooks exercised locally |
+| identity | sessions, sign-in lockout, password change, profile | no password reset, no email verification, no OIDC |
+| workspaces | create, rename, members and roles, transfer, soft delete, restore, purge after 30 days | no organization tenants, no invitations by email |
+| catalog and warehouse | datasets, typed columns, CSV load (up to 1000 rows), row read-back | rows stored as text cells; no query engine or columnar storage |
+| analytics | count, sum, min, max, avg metrics with one equality filter; breakdown by one column; dashboards of up to 24 metrics | no charts, layouts, sharing or caching |
+| data sources and pipelines | http_json and csv imports; copy pipelines with schedule and run log | no postgres connector, no transformations, no cron |
+| email | templates, Postmark, Cloudflare and generic HTTP providers, delivery log | SMTP blocked by Blood's standard library; real sends unverified |
+| ai | queued email-template drafts, metered by tokens | only this feature; never called against the real provider in tests |
+| commercial and quotas | plans, subscription, payment webhook, usage buckets, entitlement checks | webhook scheme is an assumption, not checked against SePay; no invoices, dunning or renewals |
+| platform_admin | operators suspend and reactivate workspaces, override limits | no search or paging on the workspace list |
+| not started | semantic layer, lineage, real connectors, platform console, organization SSO | see [implementation-roadmap](implementation-roadmap.md) |
 
-## Not implemented (blocked or not started)
+## Remaining decisions
 
-Identity and sessions, persistence (PostgreSQL repositories, migrations), HTTP API, outbox and queue, entitlement resolver and snapshots, usage ledger, subscriptions and SePay, email providers and templates, connectors, ingestion, pipelines, warehouse layers, catalog, semantic layer, dashboards, AI features, platform consoles beyond the shell, integration tests.
+1. **SMTP.** Needs a client Blood's standard library does not provide; spike S11 is unresolved.
+2. **Scope.** The full 25-domain platform is built by vertical slices in the order of the [roadmap](implementation-roadmap.md).
+3. **Application layer isolation.** Use cases call repository functions in the same package; repositories should become ports (see the open architecture issue below).
 
-## Blockers needing a decision
+## Detailed log
 
-1. **Backend I/O in Blood.** Blood has a PostgreSQL wire client package (`pg`) and an `http` package, but their production suitability is unverified. The next step is spikes S1–S3 and S5 with a go/no-go before writing repositories.
-2. **Scope.** The full 25-domain platform is not achievable in one session; build by vertical slice in the order in the [roadmap](implementation-roadmap.md).
+The paragraph below is the running record of what each increment added and how it was verified. Statements marked [A], [R] or [U] are assumptions, recommendations or unresolved points.
 
 ## Update: backend work on `develop`
 

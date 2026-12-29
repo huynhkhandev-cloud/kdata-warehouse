@@ -35,3 +35,15 @@ Teams assemble separate tools for extraction, orchestration, transformation, cat
 | Pipeline runs recoverable without manual database edits | 100% of failed runs retryable from the UI |
 | Dashboard values traceable to a source dataset | 100% of widgets |
 | AI-generated artifacts saved without human approval | 0 |
+
+## Where the build stands against the vision
+
+| Differentiator | Today |
+|---|---|
+| One governed spine | the first slice exists: dataset, metric, dashboard, with ownership and audit; no connector-to-bronze path, no lineage graph |
+| Semantic layer first | metrics are defined once and read by dashboards; formulas and joins are not built |
+| AI cannot exceed the user | AI output is stored as a draft and is subject to the same role checks; approval is a separate step |
+| Self-contained | PostgreSQL only so far; Redis and filesystem storage are not yet used |
+| Individuals and organizations | one workspace model with four roles; no personal-workspace special case |
+
+Measures: the 30-minute sign-up-to-dashboard target is met for the manual path (sign up, create a dataset, add rows, define a metric) in the temporary UI; the other four measures cannot be tested until connectors, lineage and the isolation suite exist. See [implementation status](../23-roadmap/implementation-status.md).

@@ -42,12 +42,12 @@ Every technical claim in this tree is tagged where it matters:
 | 10-analytics-and-bi | Dashboard canvas, schema and runtime, chart registry |
 | 11-ai-platform | AI architecture, context graph, NL→SQL, dashboard and formula generation, governance |
 | 12-identity-and-access | Authentication, OIDC (Google, KAuth, organization SSO), account linking, sessions |
-| 13-backend | Blood feasibility, backend architecture and folder structure, background processing |
-| 14-frontend | `/app` and `/platform` architecture and folder trees |
+| 13-backend | Blood feasibility, backend architecture and folder structure, background processing, [API reference](13-backend/api-reference.md), [error codes](13-backend/error-codes.md), [configuration and commands](13-backend/configuration.md) |
+| 14-frontend | `/app` and `/platform` architecture and folder trees, [current `/app` screens and flows](14-frontend/app-screens-and-flows.md) |
 | 15-platform-administration | Admin feature inventory and coverage map, staff roles and privileged access |
 | 16-integrations | SePay, Cloudflare Email, Redis |
 | 17-storage-and-messaging | Filesystem storage, outbox and queue, email template engine |
-| 18-database | Operational database domains and table ownership |
+| 18-database | Operational database domains and table ownership, [data dictionary](18-database/data-dictionary.md) of the 35 implemented tables |
 | 19-security | Threat model |
 | 20-testing | Testing strategy |
 | 21-devops | Deployment, environments, observability, backup and recovery |

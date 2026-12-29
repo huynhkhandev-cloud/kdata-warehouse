@@ -23,3 +23,23 @@ Scopes follow architecture: `identity`, `workspaces`, `authorization`, `commerci
 - No database migration validation yet (no migrations exist).
 - No integration test suites yet (PostgreSQL/Redis); the command fails by design.
 - The Blood CI job installs from the upstream installer script at `HEAD`, which is unpinned; only the compiler version is pinned. Not yet exercised on GitHub.
+
+## npm scripts behind the gates
+
+| Script | What it runs |
+|---|---|
+| `npm run format:check` | Prettier check over ts, tsx, json, css, md, yml |
+| `npm run lint` | `lint:api` (`blood lint`) then `lint:web` (workspaces) |
+| `npm run typecheck` | `blood check` and `tsc -b` per workspace |
+| `npm test` | `test:unit`: `blood test` and workspace unit tests |
+| `npm run test:integration` | `scripts/run-integration-tests.mjs`; fails until suites exist |
+| `npm run build` | workspace builds, then `blood check` |
+| `npm run docs:check` | `scripts/check-docs-links.mjs`: every relative link and anchor in `docs/` must resolve |
+| `npm run secrets:check` | `scripts/check-no-secrets.mjs` |
+| `npm run check` | format, lint, typecheck, test, docs and secrets in sequence |
+
+Hooks live in `.husky/` (`pre-commit`, `commit-msg`, `pre-push`). Run `npm run check` before asking for review; when only docs changed, `npm run docs:check` is the fast gate.
+
+## Branches
+
+Day-to-day work lands on `develop` (the default branch); `main` also exists. Backend work is committed in small feature commits (for example `feat(data-sources): replace the name and endpoint of a source`) with tests in the same commit.

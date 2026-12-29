@@ -30,3 +30,7 @@ Derived from what DAT had to implement repeatedly, in all connectors:
 | `checkpoint` shape per connector | LSN pairs, `lowerBound/upperBound`, run dates |
 
 Design is in [connector-framework](../05-data-platform/connector-framework.md). **Open item [U]:** Blood has no SQL Server or MySQL client library ([blood-feasibility](../13-backend/blood-feasibility.md#gaps)). P1 priority for SQL Server holds only if that gap is closed.
+
+## Status in the KData backend
+
+The `data_sources` module stores a source with a kind, a name and an endpoint, and sealed credentials **[V]**. Three kinds exist: `postgres`, `csv` and `http_json`. They map to rows 4, 7 and 5 above. No extraction runs yet: nothing in the backend connects to a source and pulls data, so the SDK contract above is design only. Rows 1 to 3, 6 and 8 to 10 have no counterpart. Endpoint rules (for example, `http_json` must use https) are listed in [business rules](../02-business-analysis/business-rules.md#rules-enforced-in-the-running-backend).
