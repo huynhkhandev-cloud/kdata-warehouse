@@ -45,7 +45,7 @@ test "a column is appended to an empty, unused dataset and refused otherwise" {
     }
 }
 
-test "only the last column of an empty, unused dataset can be dropped" {
+test "any column of an empty, unused dataset can be dropped and later ones move down" {
     provide { std.sys.Host } {
         let .Some(cfg) = testing_support.test_pool_config()? else { return }
         provide { sql.pg.Open(cfg), std.sys.Random.Live } {
@@ -56,29 +56,35 @@ test "only the last column of an empty, unused dataset can be dropped" {
             workspaces.add_member(ws.clone(), owner.clone(), viewer.clone(), "viewer")?
             let two: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "id", type_name: "text", sensitive: false }, catalog.ColumnSpec { name: "qty", type_name: "integer", sensitive: false }]
             let ds = catalog.define_dataset(ws.clone(), owner.clone(), "shrink", "", two.clone())?
-            let first = try { drop_last_dataset_column(ws.clone(), owner.clone(), ds.clone(), "id")?; AddColumnError.Storage } catch { e => e }
-            assert first == AddColumnError.NotLastColumn
-            let by_viewer = try { drop_last_dataset_column(ws.clone(), viewer.clone(), ds.clone(), "qty")?; AddColumnError.Storage } catch { e => e }
+            let by_viewer = try { drop_dataset_column(ws.clone(), viewer.clone(), ds.clone(), "qty")?; AddColumnError.Storage } catch { e => e }
             assert by_viewer == AddColumnError.Forbidden
-            drop_last_dataset_column(ws.clone(), owner.clone(), ds.clone(), "qty")?
+            let unknown = try { drop_dataset_column(ws.clone(), owner.clone(), ds.clone(), "nope")?; AddColumnError.Storage } catch { e => e }
+            assert unknown == AddColumnError.NotFound
+            drop_dataset_column(ws.clone(), owner.clone(), ds.clone(), "id")?
+            let after_first = catalog.read_workspace_dataset(ws.clone(), owner.clone(), ds.clone())?.columns
+            assert after_first.len() == 1 && after_first[0].name == "qty"
+            add_dataset_column(ws.clone(), owner.clone(), ds.clone(), "id", "text", false)?
+            let reordered = catalog.read_workspace_dataset(ws.clone(), owner.clone(), ds.clone())?.columns
+            assert reordered.len() == 2 && reordered[0].name == "qty" && reordered[1].name == "id"
+            drop_dataset_column(ws.clone(), owner.clone(), ds.clone(), "id")?
             assert catalog.read_workspace_dataset(ws.clone(), owner.clone(), ds.clone())?.columns.len() == 1
-            let only = try { drop_last_dataset_column(ws.clone(), owner.clone(), ds.clone(), "id")?; AddColumnError.Storage } catch { e => e }
+            let only = try { drop_dataset_column(ws.clone(), owner.clone(), ds.clone(), "qty")?; AddColumnError.Storage } catch { e => e }
             assert only == AddColumnError.OnlyColumn
-            add_dataset_column(ws.clone(), owner.clone(), ds.clone(), "qty", "integer", false)?
+            add_dataset_column(ws.clone(), owner.clone(), ds.clone(), "extra", "integer", false)?
             assert catalog.read_workspace_dataset(ws.clone(), owner.clone(), ds.clone())?.columns.len() == 2
 
             let _ = analytics.define_metric(ws.clone(), owner.clone(), "n", ds.clone(), "count", "", "", "")?
-            let with_metric = try { drop_last_dataset_column(ws.clone(), owner.clone(), ds.clone(), "qty")?; AddColumnError.Storage } catch { e => e }
+            let with_metric = try { drop_dataset_column(ws.clone(), owner.clone(), ds.clone(), "qty")?; AddColumnError.Storage } catch { e => e }
             assert with_metric == AddColumnError.InUse
 
             let loaded = catalog.define_dataset(ws.clone(), owner.clone(), "loaded2", "", two)?
             let _ = warehouse.load_rows(ws.clone(), owner.clone(), loaded.clone(), [warehouse.RowInput { cells: ["1", "2"] }])?
-            let has_rows = try { drop_last_dataset_column(ws.clone(), owner.clone(), loaded, "qty")?; AddColumnError.Storage } catch { e => e }
+            let has_rows = try { drop_dataset_column(ws.clone(), owner.clone(), loaded, "qty")?; AddColumnError.Storage } catch { e => e }
             assert has_rows == AddColumnError.HasRows
-            let missing = try { drop_last_dataset_column(ws.clone(), owner.clone(), "nope", "qty")?; AddColumnError.Storage } catch { e => e }
+            let missing = try { drop_dataset_column(ws.clone(), owner.clone(), "nope", "qty")?; AddColumnError.Storage } catch { e => e }
             assert missing == AddColumnError.NotFound
             let dropped = false
-            for e in audit.list_events_for_reader(ws.clone(), 100)? { if e.action == "dataset.column.drop" && e.detail == "qty" { dropped = true } }
+            for e in audit.list_events_for_reader(ws.clone(), 100)? { if e.action == "dataset.column.drop" && e.detail == "id" { dropped = true } }
             assert dropped
         }
     }

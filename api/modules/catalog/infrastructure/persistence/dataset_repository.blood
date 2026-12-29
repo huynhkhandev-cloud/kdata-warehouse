@@ -45,13 +45,32 @@ pub fn append_column(dataset_id: str, name: str, type_name: str, sensitive: bool
     let _ = sql"INSERT INTO catalog.columns (dataset_id, position, name, type, sensitive) SELECT $dataset_id, count(*)::int, $name, $type_name, $sensitive FROM catalog.columns WHERE dataset_id = $dataset_id".exec()?
 }
 
-/// Removes the last column of a dataset, whatever its name is, and returns that name. Nothing is
-/// renumbered because nothing follows it. None when the dataset has no columns.
 @derive(sql.Row)
-pub struct DroppedColumn { pub name: str }
+pub struct DroppedColumnPosition { pub position: i64 }
 
-pub fn delete_last_column(dataset_id: str) -> Option<DroppedColumn> needs { sql.Db } fails { sql.Error } {
-    sql"DELETE FROM catalog.columns WHERE dataset_id = $dataset_id AND position = (SELECT max(position) FROM catalog.columns WHERE dataset_id = $dataset_id) RETURNING name".query_opt<DroppedColumn>()?
+/// Positions never collide while later columns shift down: they are lifted out of range first,
+/// then brought back one lower than before.
+const POSITION_LIFT: i64 = 100000
+
+fn shift_columns_after(dataset_id: str, dropped_position: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE catalog.columns SET position = position + $POSITION_LIFT::int WHERE dataset_id = $dataset_id AND position > $dropped_position::int".exec()?
+    let _ = sql"UPDATE catalog.columns SET position = position - $POSITION_LIFT::int - 1 WHERE dataset_id = $dataset_id AND position >= $POSITION_LIFT::int".exec()?
+}
+
+fn delete_column_in_transaction(dataset_id: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let removed = sql"DELETE FROM catalog.columns WHERE dataset_id = $dataset_id AND name = $name RETURNING position::bigint AS position".query_opt<DroppedColumnPosition>()?
+    let .Some(gone) = removed else { return false }
+    shift_columns_after(dataset_id, gone.position)?
+    true
+}
+
+/// Removes the named column and moves the columns after it down one position, in one transaction.
+/// False when the dataset has no such column. Callers must have checked that nothing stores cells
+/// or positions for this dataset (no rows, metrics or copy step).
+pub fn delete_column(dataset_id: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> bool {
+        provide { sql.InTx(tx.id()) } { delete_column_in_transaction(dataset_id.clone(), name.clone())? }
+    })?
 }
 
 /// Destroys every dataset definition of a workspace, columns first (retention purge).

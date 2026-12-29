@@ -7,7 +7,7 @@ pub const ROUTE_DROP_COLUMN: u32 = 1214u32
 pub struct AddColumnBody { pub name: str, pub type_name: str, pub sensitive: bool }
 
 @derive(Copy, Eq, Show)
-pub enum AddColumnError { Forbidden, NotFound, InvalidColumn, DuplicateColumn, HasRows, InUse, NotLastColumn, OnlyColumn, Storage }
+pub enum AddColumnError { Forbidden, NotFound, InvalidColumn, DuplicateColumn, HasRows, InUse, OnlyColumn, Storage }
 
 pub fn register_add_column_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/datasets/{dataset}/columns", ROUTE_ADD_COLUMN)?
@@ -47,7 +47,6 @@ fn add_column_error_response(e: AddColumnError) -> http.Response {
         AddColumnError.DuplicateColumn => http.Response.error_json(409u16, "duplicate_column", "column already exists"),
         AddColumnError.HasRows => http.Response.error_json(409u16, "dataset_has_rows", "columns can only be added to an empty dataset"),
         AddColumnError.InUse => http.Response.error_json(409u16, "dataset_in_use", "dataset is used by a pipeline"),
-        AddColumnError.NotLastColumn => http.Response.error_json(409u16, "not_last_column", "only the last column can be dropped"),
         AddColumnError.OnlyColumn => http.Response.error_json(409u16, "only_column", "a dataset keeps at least one column"),
         AddColumnError.Storage => http.Response.error_json(503u16, "unavailable", "column request failed"),
     }
@@ -62,10 +61,10 @@ pub fn handle_add_column(req: http.Request) -> http.Response needs { sql.Db, std
     http.Response.no_content()
 }
 
-/// Drops the LAST column of a dataset (so no position changes). Editors and above. Refused while
-/// the dataset has rows, a pipeline copy step or a metric, when the named column is not the last
-/// one, and when it is the only one left.
-pub fn drop_last_dataset_column(workspace_id: str, actor_id: str, dataset_id: str, column: str) -> () needs { sql.Db, std.sys.Random } fails { AddColumnError } {
+/// Drops a named column of a dataset, renumbering the columns after it. Editors and above. Refused
+/// while the dataset has rows, a pipeline copy step or a metric (all three store positions), and
+/// when it is the only column left. An unknown column name is NotFound.
+pub fn drop_dataset_column(workspace_id: str, actor_id: str, dataset_id: str, column: str) -> () needs { sql.Db, std.sys.Random } fails { AddColumnError } {
     let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent) catch {
         workspaces.WorkspaceError.Forbidden => fail AddColumnError.Forbidden,
         workspaces.WorkspaceError.NotFound => fail AddColumnError.NotFound,
@@ -75,15 +74,17 @@ pub fn drop_last_dataset_column(workspace_id: str, actor_id: str, dataset_id: st
     if !known { fail AddColumnError.NotFound }
     let columns = catalog.list_columns(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
     if columns.len() < 2 { fail AddColumnError.OnlyColumn }
-    if columns[columns.len() - 1].name != column { fail AddColumnError.NotLastColumn }
+    let present = false
+    for c in columns { if c.name == column { present = true } }
+    if !present { fail AddColumnError.NotFound }
     let rows = warehouse.count_rows(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
     if rows > 0 { fail AddColumnError.HasRows }
     let in_step = pipelines.dataset_is_in_copy_step(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
     let has_metric = analytics.dataset_has_metrics(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
     if in_step || has_metric { fail AddColumnError.InUse }
-    let dropped = catalog.delete_last_column(dataset_id.clone()) catch { _ => fail AddColumnError.Storage }
-    let .Some(gone) = dropped else { fail AddColumnError.NotFound }
-    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.column.drop", target: dataset_id.clone(), detail: gone.name.clone() }) catch { _ => fail AddColumnError.Storage }
+    let dropped = catalog.delete_column(dataset_id.clone(), column.clone()) catch { _ => fail AddColumnError.Storage }
+    if !dropped { fail AddColumnError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.column.drop", target: dataset_id.clone(), detail: column.clone() }) catch { _ => fail AddColumnError.Storage }
 }
 
 pub fn handle_drop_column(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
@@ -91,6 +92,6 @@ pub fn handle_drop_column(req: http.Request) -> http.Response needs { sql.Db, st
     let .Some(workspace_id) = req.param(0) else { return http.Response.error_json(404u16, "not_found", "route not found") }
     let .Some(dataset_id) = req.param(1) else { return http.Response.error_json(404u16, "not_found", "route not found") }
     let .Some(column) = req.param(2) else { return http.Response.error_json(404u16, "not_found", "route not found") }
-    try { drop_last_dataset_column(workspace_id, caller.user_id, dataset_id, column)? } catch { e => return add_column_error_response(e) }
+    try { drop_dataset_column(workspace_id, caller.user_id, dataset_id, column)? } catch { e => return add_column_error_response(e) }
     http.Response.no_content()
 }
