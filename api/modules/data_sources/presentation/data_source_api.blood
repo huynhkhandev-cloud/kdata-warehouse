@@ -16,6 +16,9 @@ pub struct ImportLineBody { pub id: str, pub dataset_id: str, pub state: str, pu
 pub struct ImportListBody { pub imports: Vec<ImportLineBody> }
 
 @derive(std.Json)
+pub struct UpdateSourceBody { pub name: str, pub endpoint: str }
+
+@derive(std.Json)
 pub struct RotateSecretBody { pub secret: str }
 
 @derive(std.Json)
@@ -38,6 +41,7 @@ pub const ROUTE_READ_IMPORT: u32 = 503u32
 pub const ROUTE_DISABLE_SOURCE: u32 = 504u32
 pub const ROUTE_LIST_IMPORTS: u32 = 505u32
 pub const ROUTE_ROTATE_SECRET: u32 = 506u32
+pub const ROUTE_UPDATE_SOURCE: u32 = 507u32
 
 pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/data-sources", ROUTE_REGISTER_SOURCE)?
@@ -47,6 +51,7 @@ pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.Route
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports/{import}", ROUTE_READ_IMPORT)?
     b.add(.Delete, "/v1/workspaces/{id}/data-sources/{source}", ROUTE_DISABLE_SOURCE)?
     b.add(.Put, "/v1/workspaces/{id}/data-sources/{source}/secret", ROUTE_ROTATE_SECRET)?
+    b.add(.Put, "/v1/workspaces/{id}/data-sources/{source}", ROUTE_UPDATE_SOURCE)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 500u32 && route_id < 600u32 }
@@ -94,6 +99,12 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
             let items: Vec<ImportLineBody> = []
             for r in rows { items.push(ImportLineBody { id: r.id.clone(), dataset_id: r.dataset_id.clone(), state: r.state.clone(), rows_loaded: r.rows_loaded, error_code: r.error_code.clone() }) }
             http.Response.json(200u16, ImportListBody { imports: items })
+        },
+        ROUTE_UPDATE_SOURCE => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let body = try { req.json<UpdateSourceBody>()? } catch { http.Answered { answer } => return answer }
+            try { update_data_source(workspace_id, caller.user_id, source_id, body.name, body.endpoint)? } catch { e => return error_response(e) }
+            http.Response.no_content()
         },
         ROUTE_ROTATE_SECRET => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }

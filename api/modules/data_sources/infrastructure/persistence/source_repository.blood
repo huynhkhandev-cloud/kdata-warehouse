@@ -41,3 +41,10 @@ pub fn purge_workspace_sources(workspace_id: str) -> () needs { sql.Db } fails {
     let _ = sql"DELETE FROM data_sources.imports WHERE workspace_id = $workspace_id".exec()?
     let _ = sql"DELETE FROM data_sources.sources WHERE workspace_id = $workspace_id".exec()?
 }
+
+/// Replaces the name and endpoint of an active source; false when it is unknown or disabled.
+/// A name another source of the workspace holds raises UniqueViolation.
+pub fn update_source_details(workspace_id: str, id: str, name: str, endpoint: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE data_sources.sources SET name = $name, endpoint = $endpoint WHERE workspace_id = $workspace_id AND id = $id AND status = 'active'".exec()?
+    changed == 1
+}

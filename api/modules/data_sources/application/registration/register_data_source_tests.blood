@@ -58,3 +58,35 @@ test "a source's credential can be rotated by editors and the old sealed value i
     }
 }
 
+
+test "an active source can be renamed and repointed under the registration rules" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner.clone(), "Upd", "upd-${tag}")?
+            let key = [7u8; 32]
+            let a = register_data_source(key, ws.clone(), owner.clone(), "feed", "http_json", "https://data.example.com/rows", "tok")?
+            let _ = register_data_source(key, ws.clone(), owner.clone(), "other", "http_json", "https://data.example.com/o", "tok")?
+            update_data_source(ws.clone(), owner.clone(), a.clone(), " renamed ", "https://data.example.com/v2")?
+            let found = list_data_sources(ws.clone(), owner.clone())?
+            let seen = false
+            for s in found { if s.id == a && s.name == "renamed" && s.endpoint == "https://data.example.com/v2" { seen = true } }
+            assert seen
+            let opened = kernel.open_secret(key, "${ws}|${a}", find_sealed_secret(ws.clone(), a.clone())? ?? "")?
+            assert opened == "tok"
+            let private = try { update_data_source(ws.clone(), owner.clone(), a.clone(), "renamed", "http://127.0.0.1/x")?; DataSourceError.Internal } catch { e => e }
+            assert private == DataSourceError.InvalidEndpoint
+            let taken = try { update_data_source(ws.clone(), owner.clone(), a.clone(), "other", "https://data.example.com/v2")?; DataSourceError.Internal } catch { e => e }
+            assert taken == DataSourceError.InvalidName
+            let blank = try { update_data_source(ws.clone(), owner.clone(), a.clone(), "  ", "https://data.example.com/v2")?; DataSourceError.Internal } catch { e => e }
+            assert blank == DataSourceError.InvalidName
+            let stranger = try { update_data_source(ws.clone(), "nobody", a.clone(), "x", "https://data.example.com/v2")?; DataSourceError.Internal } catch { e => e }
+            assert stranger == DataSourceError.NotFound
+            let _ = disable_data_source(ws.clone(), owner.clone(), a.clone())?
+            let off = try { update_data_source(ws.clone(), owner.clone(), a.clone(), "again", "https://data.example.com/v2")?; DataSourceError.Internal } catch { e => e }
+            assert off == DataSourceError.NotFound
+        }
+    }
+}
