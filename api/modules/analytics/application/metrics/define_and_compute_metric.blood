@@ -8,14 +8,13 @@ fn authorize(workspace_id: str, actor_id: str, permission: workspaces.WorkspaceP
     }
 }
 
-/// Defines a metric. Non-count metrics must name a numeric column of the dataset; the column is
-/// stored by position, resolved once here from the catalog.
-pub fn define_metric(workspace_id: str, actor_id: str, name: str, dataset_id: str, aggregation_text: str, column_name: str, filter_column: str, filter_value: str) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
-    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
-    let trimmed = name.trim()
-    if trimmed.len() == 0 || trimmed.len() > 120 { fail AnalyticsError.InvalidMetric }
+struct ResolvedDefinition { aggregation: str, column_index: i64, filter_index: i64 }
+
+/// Checks a metric definition against the dataset's columns and resolves column names to positions.
+/// Shared by defining and redefining so both enforce the same rules.
+fn resolve_definition(workspace_id: str, dataset_id: str, aggregation_text: str, column_name: str, filter_column: str, filter_value: str) -> ResolvedDefinition needs { sql.Db } fails { AnalyticsError } {
     let aggregation = parse_aggregation(aggregation_text) catch { _ => fail AnalyticsError.InvalidMetric }
-    let columns = catalog.list_columns(workspace_id.clone(), dataset_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    let columns = catalog.list_columns(workspace_id, dataset_id) catch { _ => fail AnalyticsError.Storage }
     if columns.len() == 0 { fail AnalyticsError.NotFound }
     let index: i64 = -1
     if needs_numeric_column(aggregation) {
@@ -31,8 +30,21 @@ pub fn define_metric(workspace_id: str, actor_id: str, name: str, dataset_id: st
         }
         if filter_index < 0 || filter_value.len() > 200 { fail AnalyticsError.InvalidMetric }
     }
+    ResolvedDefinition { aggregation: aggregation_name(aggregation), column_index: index, filter_index: filter_index }
+}
+
+/// Defines a metric. Non-count metrics must name a numeric column of the dataset; the column is
+/// stored by position, resolved once here from the catalog.
+pub fn define_metric(workspace_id: str, actor_id: str, name: str, dataset_id: str, aggregation_text: str, column_name: str, filter_column: str, filter_value: str) -> str needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
+    let trimmed = name.trim()
+    if trimmed.len() == 0 || trimmed.len() > 120 { fail AnalyticsError.InvalidMetric }
+    let resolved = resolve_definition(workspace_id.clone(), dataset_id.clone(), aggregation_text, column_name, filter_column, filter_value.clone())?
+    let aggregation = resolved.aggregation.clone()
+    let index = resolved.column_index
+    let filter_index = resolved.filter_index
     let id = kernel.new_identifier() catch { _ => fail AnalyticsError.Internal }
-    insert_metric(id.clone(), workspace_id.clone(), trimmed.clone(), dataset_id, aggregation_name(aggregation), index, filter_index, filter_value.clone()) catch {
+    insert_metric(id.clone(), workspace_id.clone(), trimmed.clone(), dataset_id, aggregation, index, filter_index, filter_value.clone()) catch {
         sql.Error.UniqueViolation => fail AnalyticsError.DuplicateMetric,
         _ => fail AnalyticsError.Storage,
     }
@@ -92,4 +104,16 @@ pub fn rename_metric(workspace_id: str, actor_id: str, metric_id: str, name: str
     }
     if !changed { fail AnalyticsError.NotFound }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "metric.rename", target: metric_id.clone(), detail: trimmed.clone() }) catch { _ => fail AnalyticsError.Storage }
+}
+
+/// Replaces a metric's aggregation, column and filter; its name, dataset and dashboard places stay.
+/// The same rules as defining apply. Editors and above.
+pub fn redefine_metric(workspace_id: str, actor_id: str, metric_id: str, aggregation_text: str, column_name: str, filter_column: str, filter_value: str) -> () needs { sql.Db, std.sys.Random } fails { AnalyticsError } {
+    authorize(workspace_id.clone(), actor_id.clone(), workspaces.WorkspacePermission.EditContent)?
+    let found = find_metric(workspace_id.clone(), metric_id.clone()) catch { _ => fail AnalyticsError.Storage }
+    let .Some(metric) = found else { fail AnalyticsError.NotFound }
+    let resolved = resolve_definition(workspace_id.clone(), metric.dataset_id.clone(), aggregation_text, column_name, filter_column, filter_value.clone())?
+    let changed = update_metric_definition(workspace_id.clone(), metric_id.clone(), resolved.aggregation.clone(), resolved.column_index, resolved.filter_index, filter_value.clone()) catch { _ => fail AnalyticsError.Storage }
+    if !changed { fail AnalyticsError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "metric.redefine", target: metric_id.clone(), detail: resolved.aggregation.clone() }) catch { _ => fail AnalyticsError.Storage }
 }

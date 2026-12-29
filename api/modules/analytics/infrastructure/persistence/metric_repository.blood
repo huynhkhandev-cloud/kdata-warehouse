@@ -75,6 +75,12 @@ pub fn rename_metric_row(workspace_id: str, id: str, name: str) -> bool needs { 
     changed == 1
 }
 
+/// Replaces a metric's aggregation, column and filter; false when it is not in the workspace.
+pub fn update_metric_definition(workspace_id: str, id: str, aggregation: str, column_index: i64, filter_index: i64, filter_value: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE analytics.metrics SET aggregation = $aggregation, column_index = CASE WHEN $column_index < 0 THEN NULL ELSE $column_index::int END, filter_index = CASE WHEN $filter_index < 0 THEN NULL ELSE $filter_index::int END, filter_value = $filter_value WHERE workspace_id = $workspace_id AND id = $id".exec()?
+    changed == 1
+}
+
 /// Destroys every dashboard and metric of a workspace (retention purge).
 pub fn purge_workspace_analytics(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM analytics.dashboard_items WHERE dashboard_id IN (SELECT id FROM analytics.dashboards WHERE workspace_id = $workspace_id)".exec()?

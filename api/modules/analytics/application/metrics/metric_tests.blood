@@ -116,3 +116,43 @@ test "a dashboard shows computed metrics in order and refuses another workspace'
     }
 }
 
+
+test "a metric's definition can be replaced under the same rules as defining" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Re", "re-${tag}")?
+            let cols: Vec<catalog.ColumnSpec> = [catalog.ColumnSpec { name: "item", type_name: "text", sensitive: false }, catalog.ColumnSpec { name: "amount", type_name: "decimal", sensitive: false }]
+            let ds = catalog.define_dataset(ws, owner, "sales", "", cols)?
+            let rows: Vec<warehouse.RowInput> = [warehouse.RowInput { cells: ["a", "10"] }, warehouse.RowInput { cells: ["b", "4"] }, warehouse.RowInput { cells: ["a", "6"] }]
+            let _ = warehouse.load_rows(ws, owner, ds, rows)?
+            let metric = define_metric(ws, owner, "figure", ds, "count", "", "", "")?
+            assert compute_metric(ws, owner, metric.clone())? == "3"
+            redefine_metric(ws, owner, metric.clone(), "sum", "amount", "", "")?
+            assert compute_metric(ws, owner, metric.clone())? == "20"
+            redefine_metric(ws, owner, metric.clone(), "sum", "amount", "item", "a")?
+            assert compute_metric(ws, owner, metric.clone())? == "16"
+            redefine_metric(ws, owner, metric.clone(), "count", "", "", "")?
+            assert compute_metric(ws, owner, metric.clone())? == "3"
+            let numeric_needed = try { redefine_metric(ws, owner, metric.clone(), "sum", "item", "", "")?; AnalyticsError.Internal } catch { e => e }
+            assert numeric_needed == AnalyticsError.InvalidMetric
+            let bad_filter = try { redefine_metric(ws, owner, metric.clone(), "count", "", "amount", "4")?; AnalyticsError.Internal } catch { e => e }
+            assert bad_filter == AnalyticsError.InvalidMetric
+            let bad_kind = try { redefine_metric(ws, owner, metric.clone(), "median", "amount", "", "")?; AnalyticsError.Internal } catch { e => e }
+            assert bad_kind == AnalyticsError.InvalidMetric
+            assert compute_metric(ws, owner, metric.clone())? == "3"
+            let outsider = try { redefine_metric(ws, "nobody", metric.clone(), "count", "", "", "")?; AnalyticsError.Internal } catch { e => e }
+            assert outsider == AnalyticsError.NotFound
+            let missing = try { redefine_metric(ws, owner, "no-such-metric", "count", "", "", "")?; AnalyticsError.Internal } catch { e => e }
+            assert missing == AnalyticsError.NotFound
+            let trail = audit.list_events_for_reader(ws.clone(), 50)?
+            let redefined: i64 = 0
+            for e in trail {
+                if e.action == "metric.redefine" && e.target == metric { redefined = redefined + 1 }
+            }
+            assert redefined == 3
+        }
+    }
+}
