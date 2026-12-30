@@ -65,3 +65,57 @@ UPDATE data_sources.sources SET connector_id = kind WHERE connector_id = '';
 pub fn data_source_catalog_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026123003, name: "data_sources_add_catalog_fields", up: MIGRATION_CATALOG.clone() }]
 }
+
+// ADR-043: user-chosen objects per source, their dynamic column mapping (immutable versions),
+// and rows rejected while loading. The source itself is never written.
+const MIGRATION_OBJECT_NEW_COLUMNS: str = "ALTER TABLE data_sources.source_objects ADD COLUMN IF NOT EXISTS new_columns text NOT NULL DEFAULT ''"
+
+const MIGRATION_OBJECT_MAPPING: str = r#"
+CREATE TABLE IF NOT EXISTS data_sources.source_objects (
+    workspace_id text NOT NULL,
+    source_id    text NOT NULL,
+    object_id    text NOT NULL,
+    display_name text NOT NULL DEFAULT '',
+    header_row   bigint NOT NULL DEFAULT 1,
+    bronze_table text NOT NULL,
+    status       text NOT NULL DEFAULT 'mapped' CHECK (status IN ('mapped', 'syncing', 'ready', 'failed')),
+    version      bigint NOT NULL DEFAULT 1,
+    rows_loaded  bigint NOT NULL DEFAULT 0,
+    rows_rejected bigint NOT NULL DEFAULT 0,
+    last_sync_at timestamptz,
+    last_error   text NOT NULL DEFAULT '',
+    PRIMARY KEY (workspace_id, source_id, object_id)
+);
+CREATE TABLE IF NOT EXISTS data_sources.source_object_columns (
+    workspace_id text NOT NULL,
+    source_id    text NOT NULL,
+    object_id    text NOT NULL,
+    version      bigint NOT NULL,
+    position     bigint NOT NULL,
+    source_name  text NOT NULL,
+    target_name  text NOT NULL,
+    type_name    text NOT NULL,
+    included     boolean NOT NULL DEFAULT true,
+    sensitive    boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (workspace_id, source_id, object_id, version, position)
+);
+CREATE TABLE IF NOT EXISTS data_sources.source_rejects (
+    workspace_id text NOT NULL,
+    source_id    text NOT NULL,
+    object_id    text NOT NULL,
+    batch_id     text NOT NULL,
+    row_seq      bigint NOT NULL,
+    column_name  text NOT NULL,
+    reason       text NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS source_rejects_lookup ON data_sources.source_rejects (workspace_id, source_id, object_id);
+"#
+
+pub fn data_source_mapping_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123006, name: "data_sources_object_mapping", up: MIGRATION_OBJECT_MAPPING.clone() }]
+}
+
+pub fn data_source_new_columns_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123008, name: "data_sources_object_new_columns", up: MIGRATION_OBJECT_NEW_COLUMNS.clone() }]
+}

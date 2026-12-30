@@ -75,6 +75,12 @@ pub fn insert_catalog_source(
     let _ = sql"INSERT INTO data_sources.sources (id, workspace_id, name, kind, connector_id, endpoint, config_json, oauth_connection_id, sealed_secret, status) VALUES ($id, $workspace_id, $name, $connector_id, $connector_id, '', $config_json, $oauth_connection_id, $sealed_secret, 'connected')".exec()?
 }
 
+/// Stores the choices made after connecting (spreadsheet, account...) so every later sync reuses them.
+pub fn update_source_config(workspace_id: str, id: str, config_json: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE data_sources.sources SET config_json = $config_json, updated_at = now() WHERE workspace_id = $workspace_id AND id = $id AND status <> 'disabled'".exec()?
+    changed == 1
+}
+
 pub fn find_catalog_source(workspace_id: str, id: str) -> Option<CatalogSourceRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, name, kind, connector_id, endpoint, config_json, oauth_connection_id, status, last_error_class, last_error_message FROM data_sources.sources WHERE workspace_id = $workspace_id AND id = $id".query_opt<CatalogSourceRecord>()?
 }

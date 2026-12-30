@@ -1,0 +1,258 @@
+namespace data_sources;
+
+@derive(std.Json)
+pub struct MappedColumnInput {
+    pub source_name: str,
+    pub target_name: str,
+    pub type_name: str,
+    pub included: bool,
+    pub sensitive: bool,
+}
+
+@derive(std.Json)
+pub struct ConfirmResultBody { pub object_id: str, pub bronze_table: str, pub rows_loaded: i64, pub rows_rejected: i64, pub version: i64, pub new_columns: Vec<str> }
+
+/// Returns a cleaned cell for the type, or None when it does not parse (the row is rejected).
+fn parse_cell(raw: str, type_name: str) -> Option<str> {
+    let v = raw.trim()
+    if v.len() == 0 { return .Some("") }
+    if type_name == "text" || type_name == "jsonb" || type_name == "uuid" { return .Some(raw.clone()) }
+    if type_name == "integer" || type_name == "bigint" {
+        let i: u64 = 0
+        let n = v.len()
+        while i < n {
+            let b = v.byte(i)
+            let digit = b >= 48u8 && b <= 57u8
+            if !(digit || (i == 0 && b == 45u8 && n > 1)) { return .None }
+            i = i + 1
+        }
+        return .Some(v.clone())
+    }
+    if type_name == "decimal" {
+        let i: u64 = 0
+        let n = v.len()
+        let dots: u64 = 0
+        let digits: u64 = 0
+        while i < n {
+            let b = v.byte(i)
+            if b >= 48u8 && b <= 57u8 { digits = digits + 1 }
+            else if b == 46u8 { dots = dots + 1 }
+            else if !(i == 0 && b == 45u8) { return .None }
+            i = i + 1
+        }
+        if digits == 0 || dots > 1 { return .None }
+        return .Some(v.clone())
+    }
+    if type_name == "boolean" {
+        let low = v.lower()
+        if low == "true" || low == "1" || low == "yes" || low == "y" || low == "có" { return .Some("true") }
+        if low == "false" || low == "0" || low == "no" || low == "n" || low == "không" { return .Some("false") }
+        return .None
+    }
+    if type_name == "timestamp" {
+        if v.len() < 8 { return .None }
+        let i: u64 = 0
+        while i < 4 {
+            let b = v.byte(i)
+            if !(b >= 48u8 && b <= 57u8) { return .None }
+            i = i + 1
+        }
+        return .Some(v.clone())
+    }
+    .None
+}
+
+fn mapping_error(e: sql.Error) -> DataSourceError { DataSourceError.Storage }
+
+/// Lists what the account behind a source can pick for `field` (sheets, tabs, ad accounts...).
+/// `config_json` carries the choices already made so a later field can depend on an earlier one.
+pub fn list_source_options(master_key: [u8], workspace_id: str, actor_id: str, source_id: str, field: str, config_json: str) -> Vec<OptionItem> needs { sql.Db, ConnectorDriver } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let .Some(src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let .Some(sealed) = find_sealed_secret(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let secret = kernel.open_secret(master_key, "${workspace_id}|${source_id}", sealed) catch { _ => fail DataSourceError.Internal }
+    let effective = if config_json.trim().len() == 0 { src.config_json.clone() } else { config_json }
+    try {
+        ConnectorDriver.list_options(src.connector_id, effective, secret, field)?
+    } catch { _ => fail DataSourceError.FetchFailed }
+}
+
+/// Saves the user's column choices for one object as a new immutable version. The source is untouched.
+pub fn save_object_mapping(workspace_id: str, actor_id: str, source_id: str, object_id: str, display_name: str, header_row: i64, config_json: str, columns: Vec<MappedColumnInput>) -> i64 needs { sql.Db } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let .Some(_src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    if header_row < 1 || header_row > 1000 || columns.len() == 0 || columns.len() > 200 { fail DataSourceError.BadPayload }
+    let taken: Vec<str> = []
+    let finals: Vec<MappedColumnInput> = []
+    let idx: u64 = 0
+    let included: u64 = 0
+    for c in columns {
+        if warehouse.pg_column_type(c.type_name.clone()) is Option.None { fail DataSourceError.BadPayload }
+        let base = normalize_sheet_column_name(c.target_name.clone(), idx)
+        let name = base.clone()
+        let n: u64 = 2
+        while taken.contains(name.clone()) {
+            name = "${base}_${n}"
+            n = n + 1
+        }
+        taken.push(name.clone())
+        if c.included { included = included + 1 }
+        finals.push(MappedColumnInput { source_name: c.source_name.clone(), target_name: name, type_name: c.type_name.clone(), included: c.included, sensitive: c.sensitive })
+        idx = idx + 1
+    }
+    if included == 0 { fail DataSourceError.BadPayload }
+    if config_json.trim().len() > 0 {
+        let _ok = std.json.decode<std.json.Value>(config_json.clone()) catch { _ => fail DataSourceError.BadPayload }
+        let _ = update_source_config(workspace_id, source_id, config_json) catch { _ => fail DataSourceError.Storage }
+    }
+    let version = next_object_version(workspace_id, source_id, object_id) catch { _ => fail DataSourceError.Storage }
+    let table = sanitize_bronze_table_name(short_object_key(source_id.clone(), object_id.clone()), object_id)
+    let label = if display_name.trim().len() == 0 { object_id.clone() } else { display_name.trim() }
+    upsert_source_object(workspace_id, source_id, object_id, label, header_row, table, version) catch { _ => fail DataSourceError.Storage }
+    let pos: i64 = 0
+    for c in finals {
+        insert_object_column(workspace_id, source_id, object_id, version, pos, c.source_name.clone(), c.target_name.clone(), c.type_name.clone(), c.included, c.sensitive) catch { _ => fail DataSourceError.Storage }
+        pos = pos + 1
+    }
+    version
+}
+
+pub struct ObjectMappingView { pub object: SourceObjectRecord, pub columns: Vec<MappedColumnRecord> }
+
+pub fn read_object_mappings(workspace_id: str, actor_id: str, source_id: str) -> Vec<ObjectMappingView> needs { sql.Db } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let objs = list_source_objects(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+    let out: Vec<ObjectMappingView> = []
+    for o in objs {
+        let cols = list_object_columns(workspace_id, source_id, o.object_id.clone(), o.version) catch { _ => fail DataSourceError.Storage }
+        out.push(ObjectMappingView { object: o.clone(), columns: cols })
+    }
+    out
+}
+
+/// First sync: extracts the object once, applies the saved mapping (rename, retype, skip), loads valid rows
+/// into bronze, records rejected rows with a reason, and registers the table in the catalog.
+pub fn confirm_source_object(master_key: [u8], workspace_id: str, actor_id: str, source_id: str, object_id: str) -> ConfirmResultBody needs { sql.Db, std.sys.Random, ConnectorDriver } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let .Some(src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let .Some(obj) = find_source_object(workspace_id, source_id, object_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let cols = list_object_columns(workspace_id, source_id, object_id, obj.version) catch { _ => fail DataSourceError.Storage }
+    let .Some(sealed) = find_sealed_secret(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let secret = kernel.open_secret(master_key, "${workspace_id}|${source_id}", sealed) catch { _ => fail DataSourceError.Internal }
+    let cfg = effective_config(src.connector_id.clone(), src.config_json.clone(), object_id.clone(), obj.header_row)
+    let batch = try {
+        ConnectorDriver.extract(src.connector_id, cfg, secret, object_id, "full", "")?
+    } catch {
+        _ => {
+            let _ = finish_object_sync(workspace_id, source_id, object_id, "failed", 0, 0, "fetch_failed") catch { _ => fail DataSourceError.Storage }
+            fail DataSourceError.FetchFailed
+        }
+    }
+    let batch_id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
+    let out_cols: Vec<DiscoveredColumn> = []
+    let src_pos: Vec<u64> = []
+    let sensitive_flags: Vec<bool> = []
+    for m in cols {
+        if !m.included { continue }
+        let found = false
+        let pi: u64 = 0
+        let at: u64 = 0
+        for sc in batch.columns {
+            if sc.name == m.source_name && !found { found = true; at = pi }
+            pi = pi + 1
+        }
+        // A column the source no longer has stays in the table as NULL (never silently dropped).
+        out_cols.push(DiscoveredColumn { name: m.target_name.clone(), type_name: m.type_name.clone(), nullable: true })
+        src_pos.push(if found { at } else { 1000000u64 })
+        sensitive_flags.push(m.sensitive)
+    }
+    // Columns the source gained since the mapping was saved are reported, never loaded silently.
+    let fresh: Vec<str> = []
+    for sc in batch.columns {
+        if sc.name.trim().len() == 0 { continue }
+        let known = for m in cols { if m.source_name == sc.name { break true } } else { false }
+        if !known { fresh.push(sc.name.clone()) }
+    }
+    set_object_new_columns(workspace_id.clone(), source_id.clone(), object_id.clone(), std.text.join(fresh.clone(), "|")) catch { _ => fail DataSourceError.Storage }
+    let good: Vec<Vec<str>> = []
+    let rejected: i64 = 0
+    let seq: i64 = 0
+    for r in batch.rows {
+        seq = seq + 1
+        let row: Vec<str> = []
+        let bad_col = ""
+        let bad_reason = ""
+        let ci: u64 = 0
+        for oc in out_cols {
+            let p = src_pos[ci]
+            let raw = if p < r.len() { r[p] } else { "" }
+            match parse_cell(raw, oc.type_name.clone()) {
+                .Some(v) => row.push(v),
+                .None => {
+                    if bad_col.len() == 0 { bad_col = oc.name.clone(); bad_reason = "not_a_${oc.type_name}" }
+                    row.push("")
+                },
+            }
+            ci = ci + 1
+        }
+        if bad_col.len() > 0 {
+            rejected = rejected + 1
+            if rejected <= 1000 {
+                insert_reject(workspace_id, source_id, object_id, batch_id.clone(), seq, bad_col.clone(), bad_reason.clone()) catch { _ => fail DataSourceError.Storage }
+            }
+        } else {
+            good.push(row)
+        }
+    }
+    let loaded = land_rows_in_bronze(workspace_id, source_id, batch_id.clone(), obj.bronze_table.clone(), out_cols.clone(), good, "insert") catch {
+        _ => {
+            let _ = finish_object_sync(workspace_id, source_id, object_id, "failed", 0, rejected, "storage_failed") catch { _ => fail DataSourceError.Storage }
+            fail DataSourceError.Storage
+        }
+    }
+    finish_object_sync(workspace_id, source_id, object_id, "ready", loaded, rejected, "") catch { _ => fail DataSourceError.Storage }
+    let col_json: Vec<catalog.ColumnBody> = []
+    let k: u64 = 0
+    for oc in out_cols {
+        col_json.push(catalog.ColumnBody { name: oc.name.clone(), type_name: oc.type_name.clone(), sensitive: sensitive_flags[k] })
+        k = k + 1
+    }
+    catalog.upsert_warehouse_table(workspace_id, "bronze", obj.bronze_table.clone(), obj.display_name.clone(), "source", source_id, "raw", std.json.encode(col_json), loaded) catch { _ => fail DataSourceError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.first_sync", target: obj.bronze_table.clone(), detail: "${loaded} rows, ${rejected} rejected" }) catch { _ => fail DataSourceError.Storage }
+    ConfirmResultBody { object_id: object_id.clone(), bronze_table: obj.bronze_table.clone(), rows_loaded: loaded, rows_rejected: rejected, version: obj.version, new_columns: fresh }
+}
+
+/// Short per-object key: 6 source characters plus a 4-digit hex hash of the object id. Partition names
+/// keep only the first 28 characters of a table name, so objects of one source must differ early.
+fn short_object_key(source_id: str, object_id: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < source_id.len() && out.len() < 6 {
+        out.push(source_id.byte(i))
+        i = i + 1
+    }
+    let h: u64 = 5381
+    let j: u64 = 0
+    while j < object_id.len() {
+        h = (h * 33 + object_id.byte(j).to_u64()) % 65536
+        j = j + 1
+    }
+    let digits = "0123456789abcdef"
+    let shift: u64 = 12
+    let k: u64 = 0
+    while k < 4 {
+        let d = (h / (1u64 << shift)) % 16
+        out.push(digits.byte(d))
+        shift = if shift >= 4 { shift - 4 } else { 0 }
+        k = k + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Injects the chosen header row into a Google Sheets config; other connectors keep their config as is.
+fn effective_config(connector_id: str, config_json: str, object_id: str, header_row: i64) -> str {
+    if connector_id != "google_sheets" { return config_json.clone() }
+    let parsed = (try std.json.decode<GoogleSheetsConfig>(config_json)).ok()
+    let .Some(cfg) = parsed else { return config_json.clone() }
+    std.json.encode(GoogleSheetsConfig { spreadsheet_id: cfg.spreadsheet_id.clone(), tab_name: object_id.clone(), header_row: header_row })
+}

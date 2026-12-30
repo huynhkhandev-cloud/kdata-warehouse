@@ -1,0 +1,22 @@
+# Local development database. The Blood backend runs on the host (see scripts/dev-api.sh):
+# Blood cannot yet link Linux binaries from macOS, so the API is not containerised.
+services:
+  db:
+    image: postgres:17
+    container_name: kdata-db
+    environment:
+      POSTGRES_DB: kdata_ops
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: kdata_local_only
+    ports:
+      - '127.0.0.1:54330:5432'
+    volumes:
+      - kdata-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d kdata_ops']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  kdata-pgdata:

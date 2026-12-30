@@ -61,3 +61,4 @@ bin/
 *.test
 coverage.out
 # Rust
+.local/

@@ -1,0 +1,71 @@
+namespace data_sources;
+
+@derive(std.Json, sql.Row)
+pub struct SourceObjectRecord {
+    pub object_id: str,
+    pub display_name: str,
+    pub header_row: i64,
+    pub bronze_table: str,
+    pub status: str,
+    pub version: i64,
+    pub rows_loaded: i64,
+    pub rows_rejected: i64,
+    pub last_error: str,
+    pub new_columns: str,
+}
+
+@derive(std.Json, sql.Row)
+pub struct MappedColumnRecord {
+    pub position: i64,
+    pub source_name: str,
+    pub target_name: str,
+    pub type_name: str,
+    pub included: bool,
+    pub sensitive: bool,
+}
+
+/// Next immutable mapping version of an object (1 when it has none yet).
+pub fn next_object_version(workspace_id: str, source_id: str, object_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let cur = sql"SELECT COALESCE(MAX(version), 0) FROM data_sources.source_objects WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".scalar<i64>()?
+    cur + 1
+}
+
+pub fn upsert_source_object(workspace_id: str, source_id: str, object_id: str, display_name: str, header_row: i64, bronze_table: str, version: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO data_sources.source_objects (workspace_id, source_id, object_id, display_name, header_row, bronze_table, version, status) VALUES ($workspace_id, $source_id, $object_id, $display_name, $header_row, $bronze_table, $version, 'mapped') ON CONFLICT (workspace_id, source_id, object_id) DO UPDATE SET display_name = EXCLUDED.display_name, header_row = EXCLUDED.header_row, version = EXCLUDED.version, status = 'mapped', last_error = ''".exec()?
+}
+
+pub fn insert_object_column(workspace_id: str, source_id: str, object_id: str, version: i64, position: i64, source_name: str, target_name: str, type_name: str, included: bool, sensitive: bool) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO data_sources.source_object_columns (workspace_id, source_id, object_id, version, position, source_name, target_name, type_name, included, sensitive) VALUES ($workspace_id, $source_id, $object_id, $version, $position, $source_name, $target_name, $type_name, $included, $sensitive)".exec()?
+}
+
+pub fn find_source_object(workspace_id: str, source_id: str, object_id: str) -> Option<SourceObjectRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT object_id, display_name, header_row, bronze_table, status, version, rows_loaded, rows_rejected, last_error, new_columns FROM data_sources.source_objects WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".query_opt<SourceObjectRecord>()?
+}
+
+pub fn list_source_objects(workspace_id: str, source_id: str) -> Vec<SourceObjectRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT object_id, display_name, header_row, bronze_table, status, version, rows_loaded, rows_rejected, last_error, new_columns FROM data_sources.source_objects WHERE workspace_id = $workspace_id AND source_id = $source_id ORDER BY object_id".query_as<SourceObjectRecord>()?
+}
+
+pub fn list_object_columns(workspace_id: str, source_id: str, object_id: str, version: i64) -> Vec<MappedColumnRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT position, source_name, target_name, type_name, included, sensitive FROM data_sources.source_object_columns WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id AND version = $version ORDER BY position".query_as<MappedColumnRecord>()?
+}
+
+pub fn finish_object_sync(workspace_id: str, source_id: str, object_id: str, status: str, rows_loaded: i64, rows_rejected: i64, last_error: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE data_sources.source_objects SET status = $status, rows_loaded = $rows_loaded, rows_rejected = $rows_rejected, last_error = $last_error, last_sync_at = now() WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".exec()?
+}
+
+/// Source columns the saved mapping has never seen, joined with '|'; empty when nothing drifted.
+pub fn set_object_new_columns(workspace_id: str, source_id: str, object_id: str, new_columns: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE data_sources.source_objects SET new_columns = $new_columns WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".exec()?
+}
+
+pub fn insert_reject(workspace_id: str, source_id: str, object_id: str, batch_id: str, row_seq: i64, column_name: str, reason: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO data_sources.source_rejects (workspace_id, source_id, object_id, batch_id, row_seq, column_name, reason) VALUES ($workspace_id, $source_id, $object_id, $batch_id, $row_seq, $column_name, $reason)".exec()?
+}
+
+@derive(std.Json, sql.Row)
+pub struct RejectRecord { pub row_seq: i64, pub column_name: str, pub reason: str }
+
+pub fn list_rejects(workspace_id: str, source_id: str, object_id: str) -> Vec<RejectRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT row_seq, column_name, reason FROM data_sources.source_rejects WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id ORDER BY created_at DESC, row_seq LIMIT 100".query_as<RejectRecord>()?
+}

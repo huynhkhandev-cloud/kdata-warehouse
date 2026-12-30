@@ -1,5 +1,7 @@
 # Azure Dependency Inventory and Replacement Strategy
 
+> **Historical.** Kdata does not use Azure. This file records what DAT's legacy estate used and how each piece was replaced; no Azure service is, or will be, a dependency of the platform.
+
 ## Inventory **[V]**
 
 | Azure service | Where used | Evidence |

@@ -95,3 +95,13 @@ pub fn rename_column(workspace_id: str, actor_id: str, dataset_id: str, column: 
     if !changed { fail CatalogError.NotFound }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "dataset.column.rename", target: dataset_id.clone(), detail: "${column} -> ${new_name}" }) catch { _ => fail CatalogError.Storage }
 }
+
+/// Every bronze, silver and gold table of the workspace with its origin, for the Datasets page.
+pub fn list_workspace_warehouse_tables(workspace_id: str, actor_id: str) -> Vec<WarehouseTableRecord> needs { sql.Db } fails { CatalogError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id.clone(), actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail CatalogError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail CatalogError.NotFound,
+        _ => fail CatalogError.Storage,
+    }
+    list_warehouse_tables(workspace_id) catch { _ => fail CatalogError.Storage }
+}

@@ -21,6 +21,10 @@ pub const ROUTE_LIST_DATASETS: u32 = 701u32
 pub const ROUTE_READ_DATASET: u32 = 702u32
 pub const ROUTE_UPDATE_DATASET: u32 = 703u32
 pub const ROUTE_RENAME_COLUMN: u32 = 704u32
+pub const ROUTE_LIST_WAREHOUSE_TABLES: u32 = 705u32
+
+@derive(std.Json)
+pub struct WarehouseTableListBody { pub tables: Vec<WarehouseTableRecord> }
 
 @derive(http.Query)
 pub struct PageQuery { pub limit: i64 = 50, pub offset: i64 = 0 }
@@ -34,6 +38,7 @@ pub struct RenameColumnBody { pub name: str }
 pub fn register_catalog_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/v1/workspaces/{id}/datasets", ROUTE_DEFINE_DATASET)?
     b.add(.Get, "/v1/workspaces/{id}/datasets", ROUTE_LIST_DATASETS)?
+    b.add(.Get, "/v1/workspaces/{id}/warehouse-tables", ROUTE_LIST_WAREHOUSE_TABLES)?
     b.add(.Get, "/v1/workspaces/{id}/datasets/{dataset}", ROUTE_READ_DATASET)?
     b.add(.Put, "/v1/workspaces/{id}/datasets/{dataset}", ROUTE_UPDATE_DATASET)?
     b.add(.Put, "/v1/workspaces/{id}/datasets/{dataset}/columns/{column}", ROUTE_RENAME_COLUMN)?
@@ -78,6 +83,10 @@ pub fn handle_catalog_request(req: http.Request) -> http.Response needs { sql.Db
                 at = at + 1
             }
             http.Response.json(200u16, DatasetListBody { datasets: items })
+        },
+        ROUTE_LIST_WAREHOUSE_TABLES => {
+            let rows = try { list_workspace_warehouse_tables(workspace_id, caller.user_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, WarehouseTableListBody { tables: rows })
         },
         ROUTE_READ_DATASET => {
             let .Some(dataset_id) = req.param(1) else { return error_response(CatalogError.NotFound) }

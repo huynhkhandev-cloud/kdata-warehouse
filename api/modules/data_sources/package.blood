@@ -6,6 +6,7 @@ Package {
         Dep { name: "kernel", source: .Path { path: "../kernel" } },
         Dep { name: "audit", source: .Path { path: "../audit" }, caps: [.Clock, .Random] },
         Dep { name: "warehouse", source: .Path { path: "../warehouse" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "catalog", source: .Path { path: "../catalog" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "outbox", source: .Path { path: "../outbox" }, caps: [.Clock, .Random] },
         Dep { name: "oauth", source: .Path { path: "../oauth" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]

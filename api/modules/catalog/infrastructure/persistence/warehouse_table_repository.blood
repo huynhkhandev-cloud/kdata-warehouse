@@ -1,0 +1,32 @@
+namespace catalog;
+
+@derive(std.Json, sql.Row)
+pub struct WarehouseTableRecord {
+    pub layer: str,
+    pub table_name: str,
+    pub display_name: str,
+    pub origin_kind: str,
+    pub origin_id: str,
+    pub kind: str,
+    pub columns_json: str,
+    pub row_count: i64,
+}
+
+/// Registers or refreshes one warehouse table of a workspace (idempotent on layer + table).
+pub fn upsert_warehouse_table(
+    workspace_id: str,
+    layer: str,
+    table_name: str,
+    display_name: str,
+    origin_kind: str,
+    origin_id: str,
+    kind: str,
+    columns_json: str,
+    row_count: i64,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO catalog.warehouse_tables (workspace_id, layer, table_name, display_name, origin_kind, origin_id, kind, columns_json, row_count) VALUES ($workspace_id, $layer, $table_name, $display_name, $origin_kind, $origin_id, $kind, $columns_json, $row_count) ON CONFLICT (workspace_id, layer, table_name) DO UPDATE SET display_name = EXCLUDED.display_name, kind = EXCLUDED.kind, columns_json = EXCLUDED.columns_json, row_count = EXCLUDED.row_count, updated_at = now()".exec()?
+}
+
+pub fn list_warehouse_tables(workspace_id: str) -> Vec<WarehouseTableRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT layer, table_name, display_name, origin_kind, origin_id, kind, columns_json, row_count FROM catalog.warehouse_tables WHERE workspace_id = $workspace_id ORDER BY layer, table_name".query_as<WarehouseTableRecord>()?
+}

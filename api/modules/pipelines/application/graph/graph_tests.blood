@@ -112,6 +112,9 @@ test "graph draft -> validate -> publish -> dry-run -> graph-run -> cron -> webh
             let run_id = execute_graph_run(ws, owner, p, "idem-graph-${tag}")?
             let nodes = list_run_node_rows(ws, run_id)?
             assert nodes.len() == 3
+            // Source s1 was never loaded, so nothing can be computed: the source fails and the rest are skipped.
+            assert nodes[0].state == "failed" && nodes[0].message == "source_not_loaded"
+            assert nodes[1].state == "skipped" && nodes[2].state == "skipped"
 
             let cron = set_cron_schedule(ws, owner, p, "daily_06", "Asia/Ho_Chi_Minh", "latest_only", 1, 300, true)?
             assert cron == "0 6 * * *"
@@ -124,6 +127,104 @@ test "graph draft -> validate -> publish -> dry-run -> graph-run -> cron -> webh
             // Cross-tenant outsider cannot read draft.
             let denied = try { let _ = read_pipeline_draft(ws, "outsider", p)?; PipelineError.Internal } catch { e => e }
             assert denied == PipelineError.NotFound
+        }
+    }
+}
+
+test "gold model nodes need a name, keys and a grain, and business ops are enabled" {
+    let weak = PipelineGraph {
+        nodes: [
+            GraphNode { id: "s", r#type: "source.google_sheets", config_json: r#"{"source_id":"s1","tab":"Orders"}"#, position: GraphPosition { x: 0, y: 0 } },
+            GraphNode { id: "j", r#type: "transform.join", config_json: r#"{"with_table":"customers","left_key":"cid","right_key":"id"}"#, position: GraphPosition { x: 100, y: 0 } },
+            GraphNode { id: "a", r#type: "transform.aggregate", config_json: r#"{"group_by":["day"],"measures":[]}"#, position: GraphPosition { x: 200, y: 0 } },
+            GraphNode { id: "f", r#type: "model.fact", config_json: r#"{"name":"Fact Orders"}"#, position: GraphPosition { x: 300, y: 0 } },
+        ],
+        edges: [GraphEdge { from: "s", to: "j" }, GraphEdge { from: "j", to: "a" }, GraphEdge { from: "a", to: "f" }],
+        schedule: GraphSchedule {},
+    }
+    let issues = validate_pipeline_graph(weak)
+    let no_keys = for i in issues { if i.code == "missing_keys" { break true } } else { false }
+    let no_grain = for i in issues { if i.code == "missing_grain" { break true } } else { false }
+    let unsupported = for i in issues { if i.code == "unsupported_node_type" { break true } } else { false }
+    assert no_keys
+    assert no_grain
+    assert !unsupported
+    assert safe_table_name("Fact Orders!") == "fact_orders_"
+    assert model_kind("model.dim") == "dim"
+    assert model_kind("model.table") == "mart"
+}
+
+test "compiler builds filter, aggregate and join SQL from real column names and rejects unknown columns" {
+    let orders = ReadableTable { schema: "bronzes", table_name: "brz_o", display_name: "Orders", origin_id: "s1", cols: [RelCol { name: "region", type_name: "text" }, RelCol { name: "amount", type_name: "decimal" }, RelCol { name: "cid", type_name: "text" }] }
+    let custs = ReadableTable { schema: "bronzes", table_name: "brz_c", display_name: "Customers", origin_id: "s1", cols: [RelCol { name: "id", type_name: "text" }, RelCol { name: "name", type_name: "text" }] }
+    let tables: Vec<ReadableTable> = [orders, custs]
+    let src = compile_node("source.google_sheets", r#"{"source_id":"s1","tab":"Orders"}"#, empty_rel(), tables.clone())
+    assert src.ok && src.rel.cols.len() == 3
+    let missing = compile_node("source.google_sheets", r#"{"source_id":"nope"}"#, empty_rel(), tables.clone())
+    assert !missing.ok && missing.message == "source_not_loaded"
+    let flt = compile_node("transform.filter", r#"{"column":"region","op":"eq","value":"o'x"}"#, src.rel, tables.clone())
+    assert flt.ok && flt.rel.sql.contains("'o''x'")
+    let bad = compile_node("transform.filter", r#"{"column":"zzz","op":"eq","value":"a"}"#, flt.rel, tables.clone())
+    assert !bad.ok && bad.message == "column_missing:zzz"
+    let joined = compile_node("transform.join", r#"{"with_table":"brz_c","left_key":"cid","right_key":"id","join_type":"left"}"#, src.rel, tables.clone())
+    assert joined.ok && joined.rel.sql.contains("LEFT JOIN") && joined.rel.cols.len() == 4
+    let agg = compile_node("transform.aggregate", r#"{"group_by":["region"],"measures":[{"column":"amount","fn":"sum","as":"Total"}]}"#, joined.rel, tables.clone())
+    assert agg.ok && agg.rel.cols.len() == 2 && agg.rel.cols[1].name == "total"
+}
+
+fn rows_of(nodes: Vec<RunNodeRow>, id: str) -> i64 {
+    for n in nodes { if n.node_id == id { return n.rows_out } }
+    -1
+}
+
+test "graph run computes real silver-to-gold data and registers the real rows and columns" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "ExecWS", "exe-${tag}")?
+            let .Some(canon) = warehouse.canonical_tenant_uuid(ws.clone()) else { assert false; return }
+            let bronze = "brz_exec_orders"
+            warehouse.create_tenant_table("bronzes", bronze, [warehouse.TenantColumn { name: "region", type_name: "text", nullable: true }, warehouse.TenantColumn { name: "amount", type_name: "decimal", nullable: true }, warehouse.TenantColumn { name: "_batch", type_name: "text", nullable: true }, warehouse.TenantColumn { name: "_seq", type_name: "bigint", nullable: false }], ["_seq"], [])?
+            warehouse.ensure_tenant_partition(ws.clone(), "bronzes", bronze)?
+            let wrote = warehouse.with_tenant_exec(ws.clone(), warehouse.WarehouseLayer.Bronzes, warehouse.TenantAccess.Ingest, "INSERT INTO bronzes.${bronze} (tenant_id, region, amount, _batch, _seq) VALUES ('${canon}'::uuid, 'north', 10, 'b', 1), ('${canon}'::uuid, 'north', 5, 'b', 2), ('${canon}'::uuid, 'south', 7, 'b', 3), ('${canon}'::uuid, 'south', 100, 'b', 4)")?
+            assert wrote == 4
+            catalog.upsert_warehouse_table(ws.clone(), "bronze", bronze, "Orders", "source", "src-exec", "raw", r#"[{"name":"region","type_name":"text","sensitive":false},{"name":"amount","type_name":"decimal","sensitive":false}]"#, 4)?
+
+            let p = create_pipeline(ws, owner, "sales_by_region", "src-exec")?
+            let g = PipelineGraph {
+                nodes: [
+                    GraphNode { id: "s", r#type: "source.google_sheets", config_json: r#"{"source_id":"src-exec","tab":"Orders"}"#, position: GraphPosition { x: 0, y: 0 } },
+                    GraphNode { id: "f", r#type: "transform.filter", config_json: r#"{"column":"amount","op":"lt","value":"50"}"#, position: GraphPosition { x: 100, y: 0 } },
+                    GraphNode { id: "a", r#type: "transform.aggregate", config_json: r#"{"group_by":["region"],"measures":[{"column":"amount","fn":"sum","as":"total"}]}"#, position: GraphPosition { x: 200, y: 0 } },
+                    GraphNode { id: "m", r#type: "model.mart", config_json: r#"{"name":"Sales By Region"}"#, position: GraphPosition { x: 300, y: 0 } },
+                ],
+                edges: [GraphEdge { from: "s", to: "f" }, GraphEdge { from: "f", to: "a" }, GraphEdge { from: "a", to: "m" }],
+                schedule: GraphSchedule {},
+            }
+            save_pipeline_draft(ws.clone(), owner.clone(), p.clone(), std.json.encode(g))?
+            publish_pipeline_version(ws.clone(), owner.clone(), p.clone())?
+            let run_id = execute_graph_run(ws.clone(), owner.clone(), p.clone(), "idem-exec-${tag}")?
+            let nodes = list_run_node_rows(ws.clone(), run_id.clone())?
+            assert rows_of(nodes.clone(), "s") == 4
+            assert rows_of(nodes.clone(), "f") == 3
+            assert rows_of(nodes.clone(), "a") == 2
+            assert rows_of(nodes.clone(), "m") == 2
+            let state = sql"SELECT state FROM pipelines.runs WHERE id = $run_id".scalar<str>()?
+            assert state == "succeeded"
+
+            let gold = warehouse.with_tenant_scalar_i64(ws.clone(), warehouse.WarehouseLayer.Golds, warehouse.TenantAccess.ReadOnly, "SELECT sum(total)::bigint FROM golds.sales_by_region")?
+            assert gold == 22
+            let listed = catalog.list_warehouse_tables(ws.clone())?
+            let hit = for t in listed { if t.table_name == "sales_by_region" { break t.row_count == 2 && t.columns_json.contains("total") } } else { false }
+            assert hit
+
+            // A second run replaces the table instead of appending.
+            let run2 = execute_graph_run(ws.clone(), owner.clone(), p.clone(), "idem-exec2-${tag}")?
+            assert run2 != run_id
+            let again = warehouse.with_tenant_scalar_i64(ws.clone(), warehouse.WarehouseLayer.Golds, warehouse.TenantAccess.ReadOnly, "SELECT count(*) FROM golds.sales_by_region")?
+            assert again == 2
         }
     }
 }

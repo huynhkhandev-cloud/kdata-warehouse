@@ -168,6 +168,8 @@ pub fn land_source_bronze(
 }
 
 /// Default host stub driver until real external provider network adapters are wired per deployment.
+/// It serves a small fixed demo catalog (accounts, a spreadsheet, ad rows) so the pick-and-map flow
+/// can be exercised end to end; real adapters replace it without any API change.
 pub layer StubConnectorDriver: ConnectorDriver {
     fn test_connection(connector_id: str, config_json: str, secret: str) -> bool fails { ConnectorErrorClass } {
         let _ = secret
@@ -177,27 +179,117 @@ pub layer StubConnectorDriver: ConnectorDriver {
         true
     }
     fn discover(connector_id: str, config_json: str, secret: str) -> Vec<DiscoveredObject> fails { ConnectorErrorClass } {
-        let _ = config_json; let _ = secret
+        let _ = secret
         if connector_id == "google_sheets" {
-            return [DiscoveredObject {
-                id: "orders_sheet_tab",
-                schema_name: "drive",
-                name: "Orders",
-                kind: "sheet_tab",
-                columns: [
-                    DiscoveredColumn { name: "order_id", type_name: "text", nullable: false },
-                    DiscoveredColumn { name: "total", type_name: "decimal", nullable: true },
-                ],
-            }]
+            let _ = config_json
+            return [
+                DiscoveredObject { id: "Orders", schema_name: "Orders 2026", name: "Orders", kind: "sheet_tab", columns: [] },
+                DiscoveredObject { id: "Customers", schema_name: "Orders 2026", name: "Customers", kind: "sheet_tab", columns: [] },
+            ]
+        }
+        if is_ads_connector(connector_id) {
+            return [DiscoveredObject { id: "report", schema_name: "ads", name: "Daily performance", kind: "report", columns: demo_ads_columns() }]
         }
         []
     }
     fn preview(connector_id: str, config_json: str, secret: str, object_id: str, max_rows: u64) -> PreviewResult fails { ConnectorErrorClass } {
-        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = max_rows
+        let _ = config_json; let _ = secret; let _ = object_id; let _ = max_rows
+        if connector_id == "google_sheets" {
+            let grid = demo_sheet_grid()
+            let width = demo_sheet_width()
+            let cols: Vec<DiscoveredColumn> = []
+            for ci in 0..width { cols.push(DiscoveredColumn { name: "col_${ci + 1}", type_name: "text", nullable: true }) }
+            return PreviewResult { columns: cols, rows: grid, warnings: [] }
+        }
+        if is_ads_connector(connector_id) {
+            return PreviewResult { columns: demo_ads_columns(), rows: demo_ads_rows(), warnings: [] }
+        }
         PreviewResult { columns: [], rows: [], warnings: [] }
     }
     fn extract(connector_id: str, config_json: str, secret: str, object_id: str, strategy: str, watermark: str) -> ExtractBatch fails { ConnectorErrorClass } {
-        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = strategy; let _ = watermark
+        let _ = secret; let _ = object_id; let _ = strategy; let _ = watermark
+        if connector_id == "google_sheets" {
+            let grid = demo_sheet_grid()
+            let h = sheet_header_row(config_json)
+            let hi = (h - 1).to_u64()
+            if hi >= grid.len() { fail ConnectorErrorClass.Config }
+            let cols: Vec<DiscoveredColumn> = []
+            for name in grid[hi] { cols.push(DiscoveredColumn { name: name.clone(), type_name: "text", nullable: true }) }
+            let rows: Vec<Vec<str>> = []
+            let ri = hi + 1
+            while ri < grid.len() {
+                rows.push(grid[ri].clone())
+                ri = ri + 1
+            }
+            return ExtractBatch { columns: cols, rows: rows, next_watermark: "", warnings: [] }
+        }
+        if is_ads_connector(connector_id) {
+            return ExtractBatch { columns: demo_ads_columns(), rows: demo_ads_rows(), next_watermark: "", warnings: [] }
+        }
         ExtractBatch { columns: [], rows: [], next_watermark: "", warnings: [] }
     }
+    fn list_options(connector_id: str, config_json: str, secret: str, field: str) -> Vec<OptionItem> fails { ConnectorErrorClass } {
+        let _ = secret
+        let spreadsheet = OptionItem { value: "demo-orders-sheet", label: "Orders 2026", hint: "Google Sheet" }
+        if connector_id == "google_sheets" && field == "spreadsheet_id" { return [spreadsheet] }
+        if connector_id == "google_sheets" && field == "tab_name" {
+            let _ = config_json
+            return [
+                OptionItem { value: "Orders", label: "Orders", hint: "5 rows" },
+                OptionItem { value: "Customers", label: "Customers", hint: "3 rows" },
+            ]
+        }
+        if connector_id == "firebase" && field == "project_id" { return [OptionItem { value: "demo-app", label: "Demo app", hint: "Firebase project" }] }
+        if is_ads_connector(connector_id) && (field == "customer_id" || field == "ad_account_id" || field == "advertiser_id") {
+            return [OptionItem { value: "demo-account-1", label: "Main ad account", hint: "Demo" }]
+        }
+        if is_ads_connector(connector_id) && field == "report_preset" {
+            return [
+                OptionItem { value: "campaign_daily", label: "Campaigns, per day", hint: "Spend, clicks, impressions" },
+                OptionItem { value: "ad_daily", label: "Ads, per day", hint: "Per ad creative" },
+            ]
+        }
+        []
+    }
+}
+
+fn is_ads_connector(connector_id: str) -> bool {
+    connector_id == "google_ads" || connector_id == "meta_ads" || connector_id == "tiktok_ads"
+}
+
+fn sheet_header_row(config_json: str) -> i64 {
+    let parsed = (try std.json.decode<GoogleSheetsConfig>(config_json)).ok()
+    let .Some(cfg) = parsed else { return 1 }
+    if cfg.header_row < 1 { 1 } else { cfg.header_row }
+}
+
+fn demo_sheet_width() -> u64 { 4u64 }
+
+/// A messy sheet on purpose: a title row, a blank row, then the real header on row 3.
+fn demo_sheet_grid() -> Vec<Vec<str>> {
+    [
+        ["Orders report 2026", "", "", ""],
+        ["", "", "", ""],
+        ["Order No", "Customer", "Amount", "Paid"],
+        ["A-001", "Lan", "120.50", "true"],
+        ["A-002", "Minh", "80", "false"],
+        ["A-003", "Hoa", "n/a", "true"],
+    ]
+}
+
+fn demo_ads_columns() -> Vec<DiscoveredColumn> {
+    [
+        DiscoveredColumn { name: "date", type_name: "text", nullable: false },
+        DiscoveredColumn { name: "campaign", type_name: "text", nullable: true },
+        DiscoveredColumn { name: "impressions", type_name: "integer", nullable: true },
+        DiscoveredColumn { name: "clicks", type_name: "integer", nullable: true },
+        DiscoveredColumn { name: "cost", type_name: "decimal", nullable: true },
+    ]
+}
+
+fn demo_ads_rows() -> Vec<Vec<str>> {
+    [
+        ["2026-12-28", "Winter sale", "12000", "340", "45.2"],
+        ["2026-12-29", "Winter sale", "11000", "310", "41.8"],
+    ]
 }

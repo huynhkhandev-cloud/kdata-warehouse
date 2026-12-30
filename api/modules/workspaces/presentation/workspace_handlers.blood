@@ -55,7 +55,12 @@ fn list_members_handler(req: http.Request) -> http.Response needs { sql.Db } {
     let items: Vec<MemberBody> = []
     let at: i64 = 0
     for r in rows {
-        if kernel.in_page(at, q.limit, q.offset) { items.push(MemberBody { user_id: r.user_id.clone(), role: r.role.clone() }) }
+        if kernel.in_page(at, q.limit, q.offset) {
+            let who = try { identity.find_user_by_id(r.user_id.clone())? } catch { _ => .None }
+            let name = if who is .Some(u) { u.display_name.clone() } else { "" }
+            let mail = if who is .Some(u) { u.email.clone() } else { "" }
+            items.push(MemberBody { user_id: r.user_id.clone(), role: r.role.clone(), display_name: name, email: mail })
+        }
         at = at + 1
     }
     http.Response.json(200u16, MemberListBody { members: items })

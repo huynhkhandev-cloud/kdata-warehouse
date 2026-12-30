@@ -125,7 +125,8 @@ pub fn land_rows_in_bronze(
             if warehouse.is_valid_pg_ident(col.name) && col.name != "tenant_id" && !col.name.starts_with("_") {
                 col_names = "${col_names}, \"${col.name}\""
                 let cell = if ci < r.len() { r[ci] } else { "" }
-                vals = "${vals}, ${sql_quote_literal(cell)}"
+                let is_text = col.type_name == "text" || col.type_name == "jsonb"
+                vals = if cell.len() == 0 && !is_text { "${vals}, NULL" } else { "${vals}, ${sql_quote_literal(cell)}" }
             }
             ci = ci + 1
         }

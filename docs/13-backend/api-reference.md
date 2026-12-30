@@ -188,6 +188,13 @@ Bodies and query structs:
 | POST | `/v1/workspaces/{id}/data-sources/{source}/test` | 510 |
 | GET | `/v1/workspaces/{id}/data-sources/{source}/discover` | 511 |
 | POST | `/v1/workspaces/{id}/data-sources/{source}/preview` | 512 |
+| POST | `/v1/workspaces/{id}/data-sources/{source}/options` | 516 |
+| PUT | `/v1/workspaces/{id}/data-sources/{source}/objects` | 517 |
+| GET | `/v1/workspaces/{id}/data-sources/{source}/objects` | 518 |
+| POST | `/v1/workspaces/{id}/data-sources/{source}/objects/{object}/confirm` | 519 |
+| GET | `/v1/workspaces/{id}/warehouse-tables` | 705 |
+
+Notes: `confirm` (519) returns `new_columns`, the source columns missing from the saved mapping (also stored on `source_objects.new_columns` and returned by 518); they are reported, never loaded silently. Running a pipeline graph computes real data: each node compiles to SQL over the loaded bronze tables (filter, rename, cast, dedupe, join, aggregate), and every `model.dim|fact|mart` (and legacy `model.table`) output is rebuilt in `golds` through the tenant gateway (delete then insert, with a `_row` key) and registered in `catalog.warehouse_tables` with its real columns and `row_count`. Per-node `rows_out` is real; a node that cannot run (for example `source_not_loaded`, `column_missing:<name>`) is `failed`, its downstream nodes are `skipped`, and the run is `failed`. `transform.sql` is not executed yet.
 | GET | `/v1/workspaces/{id}/data-sources/catalog` | 513 |
 | POST | `/v1/workspaces/{id}/data-sources/{source}/land-bronze` | 514 |
 | GET | `/v1/connectors/ad-presets` | 515 |

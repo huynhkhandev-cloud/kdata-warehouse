@@ -16,7 +16,7 @@ pub struct AddMemberBody { pub user_id: str, pub role: str }
 pub struct ChangeRoleBody { pub role: str }
 
 @derive(std.Json)
-pub struct MemberBody { pub user_id: str, pub role: str }
+pub struct MemberBody { pub user_id: str, pub role: str, pub display_name: str, pub email: str }
 
 @derive(std.Json)
 pub struct MemberListBody { pub members: Vec<MemberBody> }

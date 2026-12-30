@@ -73,5 +73,11 @@ pub fn all_migrations() -> Vec<sql.Migration> {
     for m in move pipeline_graph_set { all.push(move m) }
     let agent_access_set = agent_access.agent_access_migrations()
     for m in move agent_access_set { all.push(move m) }
+    let mapping_set = data_sources.data_source_mapping_migrations()
+    for m in move mapping_set { all.push(move m) }
+    let wh_tables_set = catalog.warehouse_table_migrations()
+    for m in move wh_tables_set { all.push(move m) }
+    let new_cols_set = data_sources.data_source_new_columns_migrations()
+    for m in move new_cols_set { all.push(move m) }
     all
 }

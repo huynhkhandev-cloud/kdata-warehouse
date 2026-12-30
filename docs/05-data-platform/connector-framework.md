@@ -4,6 +4,8 @@
 
 Every source is an independent connector implementing one contract. The orchestration engine knows the contract and nothing else: no provider-specific SQL, no provider authentication, no provider error codes ([ADR-009](../24-decisions/adr/ADR-009-connector-sdk.md)).
 
+> Product-level catalog and the non-technical connect flow: [source-catalog](source-catalog.md). Visual authoring: [visual-pipeline-builder](visual-pipeline-builder.md).
+
 ## Anatomy
 
 ```text

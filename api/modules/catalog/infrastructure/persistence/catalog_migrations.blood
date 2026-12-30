@@ -25,3 +25,24 @@ CREATE TABLE catalog.columns (
 pub fn catalog_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026122719, name: "catalog_create_datasets", up: MIGRATION_DATASETS.clone() }]
 }
+
+// ADR-043: every warehouse table (bronze, silver, gold) a workspace owns, with where it came from.
+const MIGRATION_WAREHOUSE_TABLES: str = r#"
+CREATE TABLE IF NOT EXISTS catalog.warehouse_tables (
+    workspace_id text NOT NULL,
+    layer        text NOT NULL CHECK (layer IN ('bronze', 'silver', 'gold')),
+    table_name   text NOT NULL,
+    display_name text NOT NULL DEFAULT '',
+    origin_kind  text NOT NULL CHECK (origin_kind IN ('source', 'pipeline')),
+    origin_id    text NOT NULL,
+    kind         text NOT NULL DEFAULT 'raw' CHECK (kind IN ('raw', 'clean', 'dim', 'fact', 'mart')),
+    columns_json text NOT NULL DEFAULT '[]',
+    row_count    bigint NOT NULL DEFAULT 0,
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace_id, layer, table_name)
+);
+"#
+
+pub fn warehouse_table_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123007, name: "catalog_warehouse_tables", up: MIGRATION_WAREHOUSE_TABLES.clone() }]
+}

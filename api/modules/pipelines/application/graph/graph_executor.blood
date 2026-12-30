@@ -1,0 +1,108 @@
+namespace pipelines;
+
+/// Result of running one node: row count, a short machine-readable message and, for model nodes, the catalog columns.
+pub struct NodeOutcome { pub ok: bool, pub rows: i64, pub message: str }
+
+struct DoneRel { pub node_id: str, pub rel: Rel }
+
+fn outcome_fail(message: str) -> NodeOutcome { NodeOutcome { ok: false, rows: 0, message: message.clone() } }
+
+fn layer_schema(layer: str) -> str { "${layer}s" }
+
+/// Everything the workspace catalog lists as readable, with its column types, for the compiler to resolve names against.
+pub fn load_readable_tables(workspace_id: str) -> Vec<ReadableTable> needs { sql.Db } fails { PipelineError } {
+    let out: Vec<ReadableTable> = []
+    let rows = catalog.list_warehouse_tables(workspace_id) catch { _ => fail PipelineError.Storage }
+    for r in rows {
+        let decoded = std.json.decode<Vec<catalog.ColumnBody>>(r.columns_json.clone()) catch { _ => continue }
+        let cols: Vec<RelCol> = []
+        for c in decoded { cols.push(RelCol { name: c.name.clone(), type_name: c.type_name.clone() }) }
+        out.push(ReadableTable { schema: layer_schema(r.layer.clone()), table_name: r.table_name.clone(), display_name: r.display_name.clone(), origin_id: r.origin_id.clone(), cols: cols })
+    }
+    out
+}
+
+fn count_rows(workspace_id: str, rel: Rel) -> i64 needs { sql.Db } {
+    if rel.sql.len() == 0 { return 0 }
+    warehouse.with_tenant_scalar_i64(workspace_id.clone(), warehouse.WarehouseLayer.Golds, warehouse.TenantAccess.Transform, "SELECT count(*) FROM (${rel.sql}) q") catch { _ => 0 }
+}
+
+fn upstream_of(graph: PipelineGraph, node_id: str) -> Option<str> {
+    for e in graph.edges { if e.to == node_id { return .Some(e.from.clone()) } }
+    .None
+}
+
+fn find_done(done: Vec<DoneRel>, node_id: str) -> Option<Rel> {
+    for d in done { if d.node_id == node_id { return .Some(Rel { sql: d.rel.sql.clone(), cols: d.rel.cols.clone() }) } }
+    .None
+}
+
+/// Rebuilds a gold table from a relation: the table is created once, then fully replaced on every run.
+fn materialize_model(workspace_id: str, pipeline_id: str, node: GraphNode, input: Rel) -> NodeOutcome needs { sql.Db } {
+    let cfg = std.json.decode<ModelConfigShape>(node.config_json.clone()) catch { _ => return outcome_fail("bad_config") }
+    let table = safe_table_name(cfg.name.clone())
+    if table.len() == 0 { return outcome_fail("bad_name") }
+    if input.sql.len() == 0 { return outcome_fail("no_input") }
+    let tcols: Vec<warehouse.TenantColumn> = [warehouse.TenantColumn { name: "_row", type_name: "bigint", nullable: false }]
+    let col_list = "\"_row\""
+    let sel_list = "row_number() OVER ()"
+    let catalog_cols: Vec<catalog.ColumnBody> = []
+    for c in input.cols {
+        tcols.push(warehouse.TenantColumn { name: c.name.clone(), type_name: c.type_name.clone(), nullable: true })
+        col_list = "${col_list}, \"${c.name}\""
+        sel_list = "${sel_list}, \"${c.name}\""
+        catalog_cols.push(catalog.ColumnBody { name: c.name.clone(), type_name: c.type_name.clone(), sensitive: false })
+    }
+    let idx: Vec<str> = []
+    for k in cfg.keys { if find_col(input.cols.clone(), k.clone()).is_some() { idx.push(k.clone()) } }
+    warehouse.create_tenant_table("golds", table.clone(), tcols, ["_row"], idx) catch { _ => return outcome_fail("create_failed") }
+    warehouse.ensure_tenant_partition(workspace_id.clone(), "golds", table.clone()) catch { _ => return outcome_fail("partition_failed") }
+    let .Some(canon) = warehouse.canonical_tenant_uuid(workspace_id.clone()) else { return outcome_fail("bad_workspace") }
+    warehouse.with_tenant_exec(workspace_id.clone(), warehouse.WarehouseLayer.Golds, warehouse.TenantAccess.Transform, "DELETE FROM golds.${table}") catch { _ => return outcome_fail("clear_failed") }
+    let rows = warehouse.with_tenant_exec(workspace_id.clone(), warehouse.WarehouseLayer.Golds, warehouse.TenantAccess.Transform, "INSERT INTO golds.${table} (tenant_id, ${col_list}) SELECT '${canon}'::uuid, ${sel_list} FROM (${input.sql}) q") catch { _ => return outcome_fail("write_failed") }
+    let label = cfg.name.trim()
+    catalog.upsert_warehouse_table(workspace_id.clone(), "gold", table.clone(), label, "pipeline", pipeline_id.clone(), model_kind(node.r#type.clone()), std.json.encode(catalog_cols), rows) catch { _ => return outcome_fail("catalog_failed") }
+    NodeOutcome { ok: true, rows: rows, message: "ok" }
+}
+
+/// Runs every node in dependency order, computing real data. Returns true when all nodes succeeded.
+pub fn run_graph_nodes(workspace_id: str, run_id: str, pipeline_id: str, graph: PipelineGraph) -> bool needs { sql.Db } fails { PipelineError } {
+    let tables = load_readable_tables(workspace_id.clone())?
+    let order = topological_order(graph.clone())
+    let done: Vec<DoneRel> = []
+    let all_ok = true
+    for nid in order {
+        let found: Option<GraphNode> = .None
+        for n in graph.nodes { if n.id == nid { found = .Some(GraphNode { id: n.id.clone(), r#type: n.r#type.clone(), config_json: n.config_json.clone(), position: GraphPosition { x: n.position.x, y: n.position.y } }) } }
+        let .Some(node) = found else { continue }
+        let input = empty_rel()
+        let blocked = false
+        if upstream_of(graph.clone(), nid.clone()) is .Some(up) {
+            match find_done(done.clone(), up) {
+                .Some(r) => { input = r },
+                .None => { blocked = true },
+            }
+        }
+        if blocked {
+            all_ok = false
+            upsert_run_node(run_id.clone(), nid.clone(), workspace_id.clone(), "skipped", 0, "upstream_failed") catch { _ => fail PipelineError.Storage }
+            continue
+        }
+        if is_model_node(node.r#type.clone()) {
+            let res = materialize_model(workspace_id.clone(), pipeline_id.clone(), node, input)
+            if !res.ok { all_ok = false }
+            upsert_run_node(run_id.clone(), nid.clone(), workspace_id.clone(), if res.ok { "succeeded" } else { "failed" }, res.rows, res.message.clone()) catch { _ => fail PipelineError.Storage }
+            continue
+        }
+        let c = compile_node(node.r#type.clone(), node.config_json.clone(), input, tables.clone())
+        if !c.ok {
+            all_ok = false
+            upsert_run_node(run_id.clone(), nid.clone(), workspace_id.clone(), "failed", 0, c.message.clone()) catch { _ => fail PipelineError.Storage }
+            continue
+        }
+        let n_rows = count_rows(workspace_id.clone(), Rel { sql: c.rel.sql.clone(), cols: c.rel.cols.clone() })
+        done.push(DoneRel { node_id: nid.clone(), rel: Rel { sql: c.rel.sql.clone(), cols: c.rel.cols.clone() } })
+        upsert_run_node(run_id.clone(), nid.clone(), workspace_id.clone(), "succeeded", n_rows, "ok") catch { _ => fail PipelineError.Storage }
+    }
+    all_ok
+}

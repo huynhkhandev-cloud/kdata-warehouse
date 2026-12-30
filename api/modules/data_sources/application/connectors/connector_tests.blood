@@ -41,6 +41,10 @@ layer FakeOkDriver: ConnectorDriver {
             warnings: [],
         }
     }
+    fn list_options(connector_id: str, config_json: str, secret: str, field: str) -> Vec<OptionItem> fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret
+        [OptionItem { value: "${field}-1", label: "First choice", hint: "" }]
+    }
 }
 
 layer FakeAuthFailDriver: ConnectorDriver {
@@ -58,6 +62,10 @@ layer FakeAuthFailDriver: ConnectorDriver {
     }
     fn extract(connector_id: str, config_json: str, secret: str, object_id: str, strategy: str, watermark: str) -> ExtractBatch fails { ConnectorErrorClass } {
         let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = strategy; let _ = watermark
+        fail ConnectorErrorClass.Auth
+    }
+    fn list_options(connector_id: str, config_json: str, secret: str, field: str) -> Vec<OptionItem> fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret; let _ = field
         fail ConnectorErrorClass.Auth
     }
 }
@@ -170,6 +178,79 @@ test "catalog source seals secret, pauses pipeline on auth failure, and isolates
             // Clean up test rows in bronze table.
             let _ = warehouse.drop_tenant_partitions(ws_a)?
             let _ = warehouse.drop_tenant_partitions(ws_b)?
+        }
+    }
+}
+
+test "mapped cells parse by chosen type and bad cells are refused" {
+    assert parse_cell("42", "integer") is Option.Some { .. }
+    assert !(parse_cell("42.5", "integer") is Option.Some { .. })
+    assert parse_cell("-3.5", "decimal") is Option.Some { .. }
+    assert !(parse_cell("n/a", "decimal") is Option.Some { .. })
+    assert parse_cell("Yes", "boolean") is Option.Some { .. }
+    assert !(parse_cell("maybe", "boolean") is Option.Some { .. })
+    assert parse_cell("", "integer") is Option.Some { .. }
+    assert parse_cell("2026-12-30", "timestamp") is Option.Some { .. }
+}
+
+test "user mapping renames, retypes, rejects bad rows, registers the table and stays tenant-private" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let key = [6u8; 32]
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws_a = workspaces.create_workspace(owner, "MapA", "mapa-${tag}")?
+            let ws_b = workspaces.create_workspace(owner, "MapB", "mapb-${tag}")?
+            let src = register_connector_source(key, ws_a, owner, "Sheets M", "google_sheets", r#"{"spreadsheet_id":"sp1","tab_name":"Orders"}"#, "", "tok")?
+
+            let opts = provide { FakeOkDriver } { list_source_options(key, ws_a, owner, src, "spreadsheet_id", "")? }
+            assert opts.len() == 1
+
+            let good_cols: Vec<MappedColumnInput> = [
+                MappedColumnInput { source_name: "order_id", target_name: "Mã đơn", type_name: "text", included: true, sensitive: false },
+                MappedColumnInput { source_name: "amount", target_name: "Số tiền", type_name: "decimal", included: true, sensitive: true },
+            ]
+            let v1 = try { save_object_mapping(ws_a, owner, src, "public.orders", "Đơn hàng", 3, "", good_cols)? } catch {
+                DataSourceError.NotFound => -4,
+                DataSourceError.Storage => -8,
+                DataSourceError.BadPayload => -7,
+                DataSourceError.Forbidden => -3,
+                _ => -99,
+            }
+            assert v1 == 1
+            assert v1 == 1
+            let done = provide { FakeOkDriver } { confirm_source_object(key, ws_a, owner, src, "public.orders")? }
+            assert done.rows_loaded == 2
+            assert done.rows_rejected == 0
+
+            let bad_cols: Vec<MappedColumnInput> = [
+                MappedColumnInput { source_name: "order_id", target_name: "order_id", type_name: "text", included: false, sensitive: false },
+                MappedColumnInput { source_name: "amount", target_name: "amount", type_name: "integer", included: true, sensitive: false },
+            ]
+            let _ = save_object_mapping(ws_a, owner, src, "public.orders_int", "Int", 1, "", bad_cols)?
+            let bad = provide { FakeOkDriver } { confirm_source_object(key, ws_a, owner, src, "public.orders_int")? }
+            assert bad.rows_loaded == 0
+            assert bad.rows_rejected == 2
+            assert list_rejects(ws_a, src, "public.orders_int")?.len() == 2
+
+            let narrow: Vec<MappedColumnInput> = [MappedColumnInput { source_name: "order_id", target_name: "order_id", type_name: "text", included: true, sensitive: false }]
+            let _ = save_object_mapping(ws_a, owner, src, "public.orders_drift", "Drift", 1, "", narrow)?
+            let drift = provide { FakeOkDriver } { confirm_source_object(key, ws_a, owner, src, "public.orders_drift")? }
+            assert drift.new_columns.len() == 1
+            assert drift.new_columns[0] == "amount"
+            assert done.new_columns.len() == 0
+
+            let views = read_object_mappings(ws_a, owner, src)?
+            assert views.len() == 3
+            let tables_a = catalog.list_warehouse_tables(ws_a)?
+            assert tables_a.len() == 3
+            assert tables_a[0].layer == "bronze"
+            assert catalog.list_warehouse_tables(ws_b)?.len() == 0
+
+            let none_included: Vec<MappedColumnInput> = [MappedColumnInput { source_name: "amount", target_name: "a", type_name: "integer", included: false, sensitive: false }]
+            let refused = try { save_object_mapping(ws_a, owner, src, "x", "x", 1, "", none_included)?; true } catch { _ => false }
+            assert !refused
         }
     }
 }

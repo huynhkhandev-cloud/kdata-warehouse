@@ -106,6 +106,28 @@ pub struct AdPresetListBody { pub presets: Vec<AdReportPreset> }
 
 pub const ROUTE_LAND_BRONZE: u32 = 514u32
 pub const ROUTE_LIST_AD_PRESETS: u32 = 515u32
+pub const ROUTE_SOURCE_OPTIONS: u32 = 516u32
+pub const ROUTE_SAVE_OBJECT_MAPPING: u32 = 517u32
+pub const ROUTE_LIST_OBJECT_MAPPINGS: u32 = 518u32
+pub const ROUTE_CONFIRM_OBJECT: u32 = 519u32
+
+@derive(std.Json)
+pub struct OptionsRequestBody { pub field: str, pub config_json: str = "" }
+
+@derive(std.Json)
+pub struct OptionsBody { pub options: Vec<OptionItem> }
+
+@derive(std.Json)
+pub struct SaveMappingBody { pub object_id: str, pub display_name: str = "", pub header_row: i64 = 1, pub config_json: str = "", pub columns: Vec<MappedColumnInput> }
+
+@derive(std.Json)
+pub struct SavedMappingBody { pub version: i64 }
+
+@derive(std.Json)
+pub struct ObjectMappingBody { pub object: SourceObjectRecord, pub columns: Vec<MappedColumnRecord> }
+
+@derive(std.Json)
+pub struct ObjectMappingListBody { pub objects: Vec<ObjectMappingBody> }
 
 pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/v1/connectors", ROUTE_LIST_CONNECTORS)?
@@ -117,6 +139,10 @@ pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.Route
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/test", ROUTE_TEST_SOURCE)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/discover", ROUTE_DISCOVER_SOURCE)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/preview", ROUTE_PREVIEW_SOURCE)?
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/options", ROUTE_SOURCE_OPTIONS)?
+    b.add(.Put, "/v1/workspaces/{id}/data-sources/{source}/objects", ROUTE_SAVE_OBJECT_MAPPING)?
+    b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/objects", ROUTE_LIST_OBJECT_MAPPINGS)?
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/objects/{object}/confirm", ROUTE_CONFIRM_OBJECT)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/land-bronze", ROUTE_LAND_BRONZE)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_REQUEST_IMPORT)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_LIST_IMPORTS)?
@@ -209,6 +235,35 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
             let body = try { req.json<PreviewRequestBody>()? } catch { http.Answered { answer } => return answer }
             let res = provide { StubConnectorDriver } {
                 try { preview_connector_source(master_key, workspace_id, caller.user_id, source_id, body.object_id, body.limit)? } catch { e => return error_response(e) }
+            }
+            http.Response.json(200u16, res)
+        },
+        ROUTE_SOURCE_OPTIONS => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let body = try { req.json<OptionsRequestBody>()? } catch { http.Answered { answer } => return answer }
+            let opts = provide { StubConnectorDriver } {
+                try { list_source_options(master_key, workspace_id, caller.user_id, source_id, body.field, body.config_json)? } catch { e => return error_response(e) }
+            }
+            http.Response.json(200u16, OptionsBody { options: opts })
+        },
+        ROUTE_SAVE_OBJECT_MAPPING => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let body = try { req.json<SaveMappingBody>()? } catch { http.Answered { answer } => return answer }
+            let version = try { save_object_mapping(workspace_id, caller.user_id, source_id, body.object_id, body.display_name, body.header_row, body.config_json, body.columns)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, SavedMappingBody { version: version })
+        },
+        ROUTE_LIST_OBJECT_MAPPINGS => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let views = try { read_object_mappings(workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
+            let out: Vec<ObjectMappingBody> = []
+            for v in views { out.push(ObjectMappingBody { object: v.object.clone(), columns: v.columns.clone() }) }
+            http.Response.json(200u16, ObjectMappingListBody { objects: out })
+        },
+        ROUTE_CONFIRM_OBJECT => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let .Some(object_id) = req.param(2) else { return error_response(DataSourceError.NotFound) }
+            let res = provide { StubConnectorDriver } {
+                try { confirm_source_object(master_key, workspace_id, caller.user_id, source_id, object_id)? } catch { e => return error_response(e) }
             }
             http.Response.json(200u16, res)
         },

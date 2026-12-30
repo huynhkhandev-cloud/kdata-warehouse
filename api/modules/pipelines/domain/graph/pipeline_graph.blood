@@ -79,7 +79,11 @@ pub fn list_node_types() -> Vec<NodeTypeSpec> {
         NodeTypeSpec { r#type: "transform.filter", family: "transform", layer: "silvers", display_name: "Filter Rows", supported: true, config_schema_json: r#"{"type":"object","required":["column","op","value"],"properties":{"column":{"type":"string"},"op":{"type":"string","enum":["eq","ne","gt","lt","not_null"]},"value":{"type":"string"}}}"#, description: "Keep rows matching a rule." },
         NodeTypeSpec { r#type: "transform.dedupe", family: "transform", layer: "silvers", display_name: "Deduplicate", supported: true, config_schema_json: r#"{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"string"}}}}"#, description: "Deduplicate rows by natural key columns." },
         NodeTypeSpec { r#type: "transform.sql", family: "transform", layer: "silvers", display_name: "SQL Transform", supported: true, config_schema_json: r#"{"type":"object","required":["query"],"properties":{"query":{"type":"string"}}}"#, description: "Read-only SELECT executed via tenant gateway." },
-        NodeTypeSpec { r#type: "transform.join", family: "transform", layer: "silvers", display_name: "Join (Coming Soon)", supported: false, config_schema_json: r#"{"type":"object","properties":{"on":{"type":"string"}}}"#, description: "Reserved stub for multi-input joins (not enabled in linear v1)." },
+        NodeTypeSpec { r#type: "transform.join", family: "transform", layer: "golds", display_name: "Join Tables", supported: true, config_schema_json: r#"{"type":"object","required":["with_table","left_key","right_key"],"properties":{"with_table":{"type":"string"},"left_key":{"type":"string"},"right_key":{"type":"string"},"join_type":{"type":"string","enum":["inner","left"]}}}"#, description: "Join the incoming table with another warehouse table on a key." },
+        NodeTypeSpec { r#type: "transform.aggregate", family: "transform", layer: "golds", display_name: "Group & Calculate", supported: true, config_schema_json: r#"{"type":"object","required":["group_by","measures"],"properties":{"group_by":{"type":"array","items":{"type":"string"}},"measures":{"type":"array","items":{"type":"object","required":["column","fn","as"],"properties":{"column":{"type":"string"},"fn":{"type":"string","enum":["sum","count","avg","min","max"]},"as":{"type":"string"}}}}}}"#, description: "Business calculation: group rows and compute sums, counts or averages." },
+        NodeTypeSpec { r#type: "model.dim", family: "model", layer: "golds", display_name: "Dimension Table", supported: true, config_schema_json: r#"{"type":"object","required":["name","keys"],"properties":{"name":{"type":"string"},"keys":{"type":"array","items":{"type":"string"}}}}"#, description: "Descriptive table (customers, products) keyed by its natural key." },
+        NodeTypeSpec { r#type: "model.fact", family: "model", layer: "golds", display_name: "Fact Table", supported: true, config_schema_json: r#"{"type":"object","required":["name","grain","keys"],"properties":{"name":{"type":"string"},"grain":{"type":"string"},"keys":{"type":"array","items":{"type":"string"}}}}"#, description: "Events or measures (orders, ad spend) at a stated grain." },
+        NodeTypeSpec { r#type: "model.mart", family: "model", layer: "golds", display_name: "Report Mart", supported: true, config_schema_json: r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}"#, description: "Ready-made table for charts and dashboards." },
         NodeTypeSpec { r#type: "model.table", family: "model", layer: "golds", display_name: "Gold Model Table", supported: true, config_schema_json: r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"dataset_id":{"type":"string"}}}"#, description: "Write a governed partitioned table in golds." },
         NodeTypeSpec { r#type: "quality.not_null", family: "quality", layer: "silvers", display_name: "Not Null Check", supported: true, config_schema_json: r#"{"type":"object","required":["column"],"properties":{"column":{"type":"string"}}}"#, description: "Assert a column has no null values." },
         NodeTypeSpec { r#type: "publish.refresh_reports", family: "publish", layer: "reports", display_name: "Refresh Reports", supported: true, config_schema_json: r#"{"type":"object","properties":{"dashboard_id":{"type":"string"}}}"#, description: "Refresh downstream reports." },
@@ -113,6 +117,40 @@ fn find_node(nodes: Vec<GraphNode>, id: str) -> Option<GraphNode> {
         if n.id == id { return .Some(n.clone()) }
     }
     .None
+}
+
+@derive(std.Json)
+pub struct ModelConfigShape { pub name: str = "", pub grain: str = "", pub keys: Vec<str> = [] }
+
+pub fn is_model_node(node_type: str) -> bool {
+    node_type == "model.table" || node_type == "model.dim" || node_type == "model.fact" || node_type == "model.mart"
+}
+
+/// Warehouse kind recorded in the catalog for a model node type.
+pub fn model_kind(node_type: str) -> str {
+    match node_type {
+        "model.dim" => "dim",
+        "model.fact" => "fact",
+        _ => "mart",
+    }
+}
+
+/// Lowercase letters, digits and underscores only; empty when nothing usable remains.
+pub fn safe_table_name(raw: str) -> str {
+    let low = raw.trim().lower()
+    if low.len() == 0 { return "" }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < low.len() && out.len() < 60 {
+        let b = low.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        out.push(if ok { b } else { 95u8 })
+        i = i + 1
+    }
+    let name = std.text.from_utf8_lossy(out.view_of())
+    let first = name.byte(0)
+    if first >= 48u8 && first <= 57u8 { return "t_${name}" }
+    name
 }
 
 @derive(std.Json)
@@ -155,6 +193,18 @@ pub fn validate_pipeline_graph(graph: PipelineGraph) -> Vec<ValidationIssue> {
                     issues.push(ValidationIssue { node_id: node.id.clone(), code: "unsupported_node_type", message: "Node type '${node.r#type}' is not enabled in linear v1 pipelines yet." })
                 }
             },
+        }
+        if is_model_node(node.r#type.clone()) {
+            let cfg = std.json.decode<ModelConfigShape>(node.config_json.clone()) catch { _ => ModelConfigShape { name: "", grain: "", keys: [] } }
+            if safe_table_name(cfg.name.clone()).len() == 0 {
+                issues.push(ValidationIssue { node_id: node.id.clone(), code: "missing_param", message: "Give the output table a name." })
+            }
+            if (node.r#type == "model.dim" || node.r#type == "model.fact") && cfg.keys.len() == 0 {
+                issues.push(ValidationIssue { node_id: node.id.clone(), code: "missing_keys", message: "Pick the key column(s) that identify one row." })
+            }
+            if node.r#type == "model.fact" && cfg.grain.trim().len() == 0 {
+                issues.push(ValidationIssue { node_id: node.id.clone(), code: "missing_grain", message: "State what one row of this fact table means (its grain)." })
+            }
         }
         if node.r#type == "transform.sql" {
             let parsed = std.json.decode<SqlConfigShape>(node.config_json) catch { _ => SqlConfigShape { query: "" } }
