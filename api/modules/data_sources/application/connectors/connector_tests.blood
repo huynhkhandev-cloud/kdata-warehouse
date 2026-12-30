@@ -216,7 +216,11 @@ test "user mapping renames, retypes, rejects bad rows, registers the table and s
                 DataSourceError.Storage => -8,
                 DataSourceError.BadPayload => -7,
                 DataSourceError.Forbidden => -3,
-                _ => -99,
+                DataSourceError.InvalidName => -99,
+                DataSourceError.InvalidKind => -99,
+                DataSourceError.InvalidEndpoint => -99,
+                DataSourceError.FetchFailed => -99,
+                DataSourceError.Internal => -99,
             }
             assert v1 == 1
             assert v1 == 1
@@ -249,8 +253,43 @@ test "user mapping renames, retypes, rejects bad rows, registers the table and s
             assert catalog.list_warehouse_tables(ws_b)?.len() == 0
 
             let none_included: Vec<MappedColumnInput> = [MappedColumnInput { source_name: "amount", target_name: "a", type_name: "integer", included: false, sensitive: false }]
-            let refused = try { save_object_mapping(ws_a, owner, src, "x", "x", 1, "", none_included)?; true } catch { _ => false }
-            assert !refused
+            let status = try { save_object_mapping(ws_a, owner, src, "x", "x", 1, "", none_included)?; 200u16 } catch { e => data_source_http_status(e) }
+            assert status == 422u16
+        }
+    }
+}
+
+test "a connected source can be renamed, turned off, and deleted with its catalog entries" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let key = [5u8; 32]
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "Del", "del-${tag}")?
+            let other = workspaces.create_workspace(owner, "Del2", "del2-${tag}")?
+            let src = register_connector_source(key, ws, owner, "Sheets D", "google_sheets", r#"{"spreadsheet_id":"sp1","tab_name":"Orders"}"#, "", "tok")?
+            let cols: Vec<MappedColumnInput> = [MappedColumnInput { source_name: "order_id", target_name: "order_id", type_name: "text", included: true, sensitive: false }]
+            let _ = save_object_mapping(ws, owner, src, "public.orders", "Orders", 1, "", cols)?
+            let _ = provide { FakeOkDriver } { confirm_source_object(key, ws, owner, src, "public.orders")? }
+
+            update_connector_source(key, ws, owner, src, "Renamed", "", "")?
+            let .Some(renamed) = find_catalog_source(ws, src)? else { fail DataSourceError.Internal }
+            assert renamed.name == "Renamed"
+            assert renamed.config_json.contains("sp1")
+            let no_secret = try { update_connector_source(key, ws, owner, src, "Renamed", r#"{"spreadsheet_id":"sp2"}"#, "")?; false } catch { e => data_source_http_status(e) == 422u16 }
+            assert no_secret
+
+            disable_data_source(ws, owner, src)?
+            let .Some(off) = find_catalog_source(ws, src)? else { fail DataSourceError.Internal }
+            assert off.status == "disabled"
+
+            let foreign = try { delete_connector_source(other, owner, src)?; false } catch { e => data_source_http_status(e) == 404u16 || data_source_http_status(e) == 403u16 }
+            assert foreign
+            delete_connector_source(ws, owner, src)?
+            assert list_catalog_sources_of_workspace(ws)?.len() == 0
+            assert catalog.list_warehouse_tables(ws)?.len() == 0
+            assert list_source_objects(ws, src)?.len() == 0
         }
     }
 }

@@ -54,28 +54,37 @@ pub fn hash_agent_token(raw_token: str) -> str {
     kernel.hex_encode(std.crypto.sha256(std.bytes.of_str(raw_token))[0..32])
 }
 
-@derive(std.Json)
+/// One MCP tool; `input_schema` is the JSON Schema of its arguments, sent as-is in `tools/list`.
 pub struct McpToolSpec {
     pub name: str,
     pub scope: str,
     pub mutating: bool,
     pub description: str,
+    pub input_schema: str,
 }
 
-/// All 11 MCP tools defined by ADR-042. Mutating tools require approval mode confirmation by default.
+const NO_ARGS: str = r#"{"type":"object","properties":{}}"#
+const PIPELINE_ARG: str = r#"{"type":"object","required":["pipeline_id"],"properties":{"pipeline_id":{"type":"string"}}}"#
+const RUN_ARG: str = r#"{"type":"object","required":["run_id"],"properties":{"run_id":{"type":"string"}}}"#
+
+/// The MCP tools of ADR-042. Mutating tools require approval mode confirmation by default.
 pub fn list_mcp_tools() -> Vec<McpToolSpec> {
     [
-        McpToolSpec { name: "list_sources", scope: "sources:read", mutating: false, description: "List connected workspace data sources (no secrets)." },
-        McpToolSpec { name: "discover_source", scope: "sources:read", mutating: false, description: "Discover objects/tables inside a connected source." },
-        McpToolSpec { name: "list_pipelines", scope: "pipelines:read", mutating: false, description: "List workspace pipelines and schedules." },
-        McpToolSpec { name: "get_pipeline", scope: "pipelines:read", mutating: false, description: "Read one pipeline detail and draft." },
-        McpToolSpec { name: "validate_pipeline", scope: "pipelines:read", mutating: false, description: "Dry-validate a pipeline DAG document." },
-        McpToolSpec { name: "get_run", scope: "pipelines:read", mutating: false, description: "Read one pipeline run state and row counts." },
-        McpToolSpec { name: "run_pipeline", scope: "pipelines:run", mutating: true, description: "Trigger execution of a published pipeline version." },
-        McpToolSpec { name: "cancel_run", scope: "pipelines:run", mutating: true, description: "Cancel a queued pipeline run." },
-        McpToolSpec { name: "set_schedule", scope: "pipelines:run", mutating: true, description: "Configure a cron schedule on a pipeline." },
-        McpToolSpec { name: "edit_pipeline", scope: "pipelines:edit", mutating: true, description: "Save an updated draft graph (never overwrites published version)." },
-        McpToolSpec { name: "query_gold", scope: "data:query", mutating: false, description: "Run a read-only, row-capped SELECT against golds via tenant gateway." },
+        McpToolSpec { name: "list_sources", scope: "sources:read", mutating: false, description: "List connected workspace data sources (no secrets).", input_schema: NO_ARGS },
+        McpToolSpec { name: "list_tables", scope: "sources:read", mutating: false, description: "List warehouse tables with their columns, row counts and the source id they came from.", input_schema: NO_ARGS },
+        McpToolSpec { name: "list_step_types", scope: "pipelines:read", mutating: false, description: "Explain the pipeline step types and the config each one needs. Read this before edit_pipeline.", input_schema: NO_ARGS },
+        McpToolSpec { name: "list_pipelines", scope: "pipelines:read", mutating: false, description: "List workspace pipelines and schedules.", input_schema: NO_ARGS },
+        McpToolSpec { name: "get_pipeline", scope: "pipelines:read", mutating: false, description: "Read one pipeline, its draft graph and published version number.", input_schema: PIPELINE_ARG },
+        McpToolSpec { name: "validate_pipeline", scope: "pipelines:read", mutating: false, description: "Check a pipeline draft and list every problem.", input_schema: PIPELINE_ARG },
+        McpToolSpec { name: "get_run", scope: "pipelines:read", mutating: false, description: "Read one run: its state and the rows and message of every step.", input_schema: RUN_ARG },
+        McpToolSpec { name: "get_proposal", scope: "pipelines:read", mutating: false, description: "Check a change that is waiting for approval, and read its result once approved.", input_schema: r#"{"type":"object","required":["proposal_id"],"properties":{"proposal_id":{"type":"string"}}}"# },
+        McpToolSpec { name: "create_pipeline", scope: "pipelines:edit", mutating: true, description: "Create an empty pipeline. source_id is the origin_id of the table it starts from.", input_schema: r#"{"type":"object","required":["name","source_id"],"properties":{"name":{"type":"string"},"source_id":{"type":"string"}}}"# },
+        McpToolSpec { name: "edit_pipeline", scope: "pipelines:edit", mutating: true, description: "Replace the draft graph of a pipeline. The published version is not touched.", input_schema: r#"{"type":"object","required":["pipeline_id","graph"],"properties":{"pipeline_id":{"type":"string"},"graph":{"type":"object","required":["nodes","edges"],"properties":{"nodes":{"type":"array","items":{"type":"object","required":["id","type","config"],"properties":{"id":{"type":"string"},"type":{"type":"string"},"config":{"type":"object"}}}},"edges":{"type":"array","items":{"type":"object","required":["from","to"],"properties":{"from":{"type":"string"},"to":{"type":"string"}}}}}}}}"# },
+        McpToolSpec { name: "publish_pipeline", scope: "pipelines:edit", mutating: true, description: "Publish the draft as a new version. Runs use the latest published version.", input_schema: PIPELINE_ARG },
+        McpToolSpec { name: "run_pipeline", scope: "pipelines:run", mutating: true, description: "Run the latest published version and report every step.", input_schema: r#"{"type":"object","required":["pipeline_id"],"properties":{"pipeline_id":{"type":"string"},"idempotency_key":{"type":"string"}}}"# },
+        McpToolSpec { name: "cancel_run", scope: "pipelines:run", mutating: true, description: "Cancel a queued pipeline run.", input_schema: RUN_ARG },
+        McpToolSpec { name: "set_schedule", scope: "pipelines:run", mutating: true, description: "Configure a cron schedule on a pipeline.", input_schema: r#"{"type":"object","required":["pipeline_id","cron"],"properties":{"pipeline_id":{"type":"string"},"cron":{"type":"string"},"timezone":{"type":"string"},"catch_up":{"type":"string"},"enabled":{"type":"boolean"}}}"# },
+        McpToolSpec { name: "query_gold", scope: "data:query", mutating: false, description: "Run a read-only SELECT (max 100 rows) on golds.<table_name>.", input_schema: r#"{"type":"object","required":["sql"],"properties":{"sql":{"type":"string"},"limit":{"type":"integer"}}}"# },
     ]
 }
 
@@ -87,25 +96,5 @@ pub fn find_mcp_tool(name: str) -> Option<McpToolSpec> {
     .None
 }
 
-@derive(std.Json)
-pub struct JsonRpcRequest {
-    pub jsonrpc: str = "2.0",
-    pub id: str = "1",
-    pub method: str,
-    pub params_json: str = "{}",
-}
-
-@derive(std.Json)
-pub struct ToolCallParams {
-    pub name: str,
-    pub arguments_json: str = "{}",
-}
-
-@derive(std.Json)
-pub struct JsonRpcResponse {
-    pub jsonrpc: str,
-    pub id: str,
-    pub result_json: str,
-    pub error_message: str,
-    pub data_only: bool,
-}
+/// What the compiler actually reads from each step's config, for agents building a graph.
+pub const MCP_STEP_GUIDE: str = r#"{"shape":"One line of steps: a source step, then optional cleaning steps, then a model step that saves a table. Node: {id,type,config}. Edge: {from,to}.","steps":[{"type":"source.postgres","config":{"source_id":"origin_id of a bronze table","object_id":"display_name of that table"}},{"type":"source.google_sheets","config":{"source_id":"origin_id","tab":"display_name"}},{"type":"source.firebase","config":{"source_id":"origin_id","collection":"display_name"}},{"type":"source.google_ads | source.meta_ads | source.tiktok_ads","config":{"source_id":"origin_id","report_preset":"display_name"}},{"type":"transform.filter","config":{"column":"name","op":"eq | ne | gt | lt | not_null","value":"text"}},{"type":"transform.dedupe","config":{"keys":["columns that identify one row"]}},{"type":"transform.rename","config":{"from":"column","to":"new_name"}},{"type":"transform.cast","config":{"column":"name","to_type":"text | integer | bigint | decimal | boolean | timestamp"}},{"type":"transform.join","config":{"with_table":"table_name","left_key":"column","right_key":"column","join_type":"inner | left"}},{"type":"transform.aggregate","config":{"group_by":["column"],"measures":[{"column":"name","fn":"sum | count | avg | min | max","as":"new_name"}]}},{"type":"model.dim","config":{"name":"table name","keys":["column"]}},{"type":"model.fact","config":{"name":"table name","grain":"what one row means","keys":["column"]}},{"type":"model.mart","config":{"name":"table name"}}],"output":"A model step saves golds.<name>, lowercased with other characters turned into _."}"#

@@ -17,7 +17,7 @@ pub fn find_sealed_secret(workspace_id: str, id: str) -> Option<str> needs { sql
 }
 
 pub fn disable_source(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let changed = sql"UPDATE data_sources.sources SET status = 'disabled' WHERE workspace_id = $workspace_id AND id = $id AND status = 'active'".exec()?
+    let changed = sql"UPDATE data_sources.sources SET status = 'disabled' WHERE workspace_id = $workspace_id AND id = $id AND status <> 'disabled'".exec()?
     changed == 1
 }
 
@@ -31,7 +31,7 @@ pub fn list_imports_of_source(workspace_id: str, source_id: str) -> Vec<ImportLi
 
 /// Replaces the sealed credential of an active source of this workspace.
 pub fn replace_sealed_secret(workspace_id: str, id: str, sealed_secret: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let changed = sql"UPDATE data_sources.sources SET sealed_secret = $sealed_secret WHERE workspace_id = $workspace_id AND id = $id AND status = 'active'".exec()?
+    let changed = sql"UPDATE data_sources.sources SET sealed_secret = $sealed_secret WHERE workspace_id = $workspace_id AND id = $id AND status <> 'disabled'".exec()?
     changed == 1
 }
 
@@ -45,7 +45,7 @@ pub fn purge_workspace_sources(workspace_id: str) -> () needs { sql.Db } fails {
 /// Replaces the name and endpoint of an active source; false when it is unknown or disabled.
 /// A name another source of the workspace holds raises UniqueViolation.
 pub fn update_source_details(workspace_id: str, id: str, name: str, endpoint: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let changed = sql"UPDATE data_sources.sources SET name = $name, endpoint = $endpoint WHERE workspace_id = $workspace_id AND id = $id AND status = 'active'".exec()?
+    let changed = sql"UPDATE data_sources.sources SET name = $name, endpoint = $endpoint WHERE workspace_id = $workspace_id AND id = $id AND status <> 'disabled'".exec()?
     changed == 1
 }
 
@@ -104,5 +104,12 @@ pub fn set_source_needs_attention(
 /// Marks a source `connected` again after a successful reconnect/test.
 pub fn clear_source_attention(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
     let changed = sql"UPDATE data_sources.sources SET status = 'connected', last_error_class = '', last_error_message = '', updated_at = now() WHERE workspace_id = $workspace_id AND id = $id AND status <> 'disabled'".exec()?
+    changed == 1
+}
+
+/// Destroys one source with its sealed credential and import records.
+pub fn delete_source(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM data_sources.imports WHERE workspace_id = $workspace_id AND source_id = $id".exec()?
+    let changed = sql"DELETE FROM data_sources.sources WHERE workspace_id = $workspace_id AND id = $id".exec()?
     changed == 1
 }

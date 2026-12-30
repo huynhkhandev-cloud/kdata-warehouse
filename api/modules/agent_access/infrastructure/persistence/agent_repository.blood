@@ -100,4 +100,5 @@ pub fn purge_workspace_agent_access(workspace_id: str) -> () needs { sql.Db } fa
     let _ = sql"DELETE FROM agent_access.call_log WHERE workspace_id = $workspace_id".exec()?
     let _ = sql"DELETE FROM agent_access.proposals WHERE workspace_id = $workspace_id".exec()?
     let _ = sql"DELETE FROM agent_access.tokens WHERE workspace_id = $workspace_id".exec()?
+    let _ = sql"DELETE FROM agent_access.oauth_grants WHERE workspace_id = $workspace_id".exec()?
 }

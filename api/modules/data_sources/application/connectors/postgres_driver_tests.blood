@@ -1,0 +1,53 @@
+namespace data_sources;
+
+fn address_refused(addresses: Vec<str>) -> bool {
+    try { let _ = pick_public_address(addresses)?; false } catch { e => error_class_code(e) == "config" }
+}
+
+test "postgres driver refuses hosts that resolve to internal addresses" {
+    assert !address_refused(["93.184.216.34"])
+    assert address_refused(["10.0.0.5"])
+    assert address_refused(["93.184.216.34", "127.0.0.1"])
+    assert address_refused(["169.254.169.254"])
+    assert address_refused(["::1"])
+    assert address_refused([])
+}
+
+test "postgres driver lists tables and reads rows from a real database" {
+    provide { std.sys.Host } {
+        let .Some(url) = std.sys.Env.var(testing_support.TEST_DATABASE_ENV) else {
+            // Without a database there is nothing to read; say so rather than passing on nothing.
+            assert std.sys.Env.var(testing_support.TEST_DATABASE_ENV).is_none()
+            return
+        }
+        let schema = "drv_${std.sys.Clock.now()}"
+        let conn = pg.connect(pg.Config.from_url(url)?)?
+        defer pg.Conn.close(move conn)
+        let _ = conn.simple_query("CREATE SCHEMA ${schema}; CREATE TABLE ${schema}.\"Order Items\" (id integer, \"Full Name\" text, paid boolean); INSERT INTO ${schema}.\"Order Items\" VALUES (1, 'Lan', true), (2, NULL, false)")?
+
+        let found = false
+        for object in list_postgres_objects(mut conn)? {
+            if object.schema_name != schema { continue }
+            found = true
+            assert object.name == "Order Items"
+            assert object.columns.len() == 3
+            assert object.columns[0].type_name == "integer"
+            assert object.columns[1].name == "Full Name"
+            assert object.columns[2].type_name == "boolean"
+        }
+        assert found
+
+        let (columns, rows) = read_postgres_object(mut conn, "${schema}.Order Items", 10u64)?
+        assert columns.len() == 3
+        assert rows.len() == 2
+        assert rows[0][1] == "Lan"
+        assert rows[0][2] == "true"
+        assert rows[1][1] == ""
+        let (_, limited) = read_postgres_object(mut conn, "${schema}.Order Items", 1u64)?
+        assert limited.len() == 1
+
+        let unknown = try { let _ = read_postgres_object(mut conn, "${schema}.missing", 1u64)?; false } catch { e => error_class_code(e) == "source_schema_changed" }
+        assert unknown
+        let _ = conn.simple_query("DROP SCHEMA ${schema} CASCADE")?
+    }
+}

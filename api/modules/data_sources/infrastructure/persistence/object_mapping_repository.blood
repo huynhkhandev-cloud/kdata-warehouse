@@ -54,6 +54,17 @@ pub fn finish_object_sync(workspace_id: str, source_id: str, object_id: str, sta
     let _ = sql"UPDATE data_sources.source_objects SET status = $status, rows_loaded = $rows_loaded, rows_rejected = $rows_rejected, last_error = $last_error, last_sync_at = now() WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".exec()?
 }
 
+/// Forgets an object and every mapping version of it, so adding it again starts at version 1.
+pub fn delete_source_object(workspace_id: str, source_id: str, object_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM data_sources.source_object_columns WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".exec()?
+    let _ = sql"DELETE FROM data_sources.source_objects WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".exec()?
+}
+
+pub fn delete_objects_of_source(workspace_id: str, source_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM data_sources.source_object_columns WHERE workspace_id = $workspace_id AND source_id = $source_id".exec()?
+    let _ = sql"DELETE FROM data_sources.source_objects WHERE workspace_id = $workspace_id AND source_id = $source_id".exec()?
+}
+
 /// Source columns the saved mapping has never seen, joined with '|'; empty when nothing drifted.
 pub fn set_object_new_columns(workspace_id: str, source_id: str, object_id: str, new_columns: str) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE data_sources.source_objects SET new_columns = $new_columns WHERE workspace_id = $workspace_id AND source_id = $source_id AND object_id = $object_id".exec()?

@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useWorkspace } from '../../../app/providers/workspace-provider.tsx'
 import { keys } from '../../../lib/query/keys.ts'
+import '../../../styles/pipelines.css'
 import {
   createPipeline,
   listNodeTypes,
@@ -28,11 +29,30 @@ const EMPTY_GRAPH: PipelineGraph = {
   },
 }
 
+const IDEAS = ['revenue', 'customers', 'ads'] as const
+const STAGES = ['get', 'clean', 'save'] as const
+const STAGE_GLYPHS = { get: '⤓', clean: '✦', save: '▦' }
+
+function parseGraph(raw: string | undefined): PipelineGraph {
+  if (!raw) return EMPTY_GRAPH
+  try {
+    const graph = JSON.parse(raw) as Partial<PipelineGraph>
+    return {
+      nodes: graph.nodes ?? [],
+      edges: graph.edges ?? [],
+      schedule: { ...EMPTY_GRAPH.schedule, ...graph.schedule },
+    }
+  } catch {
+    return EMPTY_GRAPH
+  }
+}
+
 export function PipelinesPage() {
   const { t } = useTranslation()
   const { workspaceId } = useWorkspace()
   const qc = useQueryClient()
   const [newName, setNewName] = useState('')
+  const [naming, setNaming] = useState(false)
   const [activePipelineId, setActivePipelineId] = useState<string | null>(null)
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
 
@@ -46,11 +66,14 @@ export function PipelinesPage() {
     queryFn: listNodeTypes,
     staleTime: 300_000,
   })
+  // The canvas owns the draft once loaded, so it is read fresh on every opening.
   const draftQuery = useQuery({
     queryKey: keys.pipelineDraft(workspaceId ?? '', activePipelineId ?? ''),
     queryFn: () => readPipelineDraft(workspaceId ?? '', activePipelineId ?? ''),
     enabled: workspaceId !== null && activePipelineId !== null,
     retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
   })
   const runsQuery = useQuery({
     queryKey: keys.pipelineRuns(workspaceId ?? '', activePipelineId ?? ''),
@@ -67,125 +90,168 @@ export function PipelinesPage() {
     mutationFn: (name: string) => createPipeline(workspaceId ?? '', name),
     onSuccess: (res) => {
       setNewName('')
+      setNaming(false)
       setActivePipelineId(res.id)
+      setActiveRunId(null)
       void qc.invalidateQueries({ queryKey: keys.pipelines(workspaceId ?? '') })
     },
   })
 
   if (!workspaceId) return null
 
-  const parsedGraph: PipelineGraph = (() => {
-    const raw = draftQuery.data?.graph_json
-    if (!raw) return EMPTY_GRAPH
-    try {
-      return JSON.parse(raw) as PipelineGraph
-    } catch {
-      return EMPTY_GRAPH
-    }
-  })()
+  const pipelines = pipelinesQuery.data ?? []
+  const active = pipelines.find((p) => p.id === activePipelineId)
+  const runs = runsQuery.data ?? []
+  const fallbackName = t('pipelines.defaultName', { n: pipelines.length + 1 })
+
+  const creator = (
+    <form
+      className="pl-create"
+      onSubmit={(e) => {
+        e.preventDefault()
+        createMutation.mutate(newName.trim() || fallbackName)
+      }}
+    >
+      <div className="pl-chips">
+        {IDEAS.map((idea) => (
+          <button
+            key={idea}
+            type="button"
+            className="pl-chip"
+            aria-pressed={newName === t(`pipelines.ideas.${idea}`)}
+            onClick={() => setNewName(t(`pipelines.ideas.${idea}`))}
+          >
+            {t(`pipelines.ideas.${idea}`)}
+          </button>
+        ))}
+      </div>
+      <div className="pl-create-row">
+        <input
+          className="pl-input"
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          aria-label={t('pipelines.name')}
+          placeholder={fallbackName}
+        />
+        <button type="submit" className="pl-btn pl-btn-go" disabled={createMutation.isPending}>
+          {t('pipelines.create')}
+        </button>
+      </div>
+      {createMutation.isError ? (
+        <p role="alert" className="pl-alert">
+          {createMutation.error.message || t('errors.generic')}
+        </p>
+      ) : null}
+    </form>
+  )
 
   return (
-    <div className="grid min-w-0 gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="m-0 text-2xl font-extrabold tracking-tight">{t('pipelines.title')}</h1>
-          <p className="d-muted m-0 mt-1 text-sm">{t('pipelines.subtitle')}</p>
+    <div className="pl-page">
+      <header className="pl-head">
+        <div>
+          <h1>{t('pipelines.title')}</h1>
+          <p>{t('pipelines.subtitle')}</p>
         </div>
-        <form
-          className="flex flex-wrap gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (newName.trim()) createMutation.mutate(newName.trim())
-          }}
-        >
-          <input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder={t('pipelines.namePlaceholder')}
-            className="d-input text-xs"
-          />
-          <button
-            type="submit"
-            disabled={createMutation.isPending}
-            className="d-btn d-btn-primary text-xs"
-          >
+        {pipelines.length > 0 ? (
+          <button type="button" className="pl-btn pl-btn-go" onClick={() => setNaming((v) => !v)}>
             {t('pipelines.create')}
           </button>
-        </form>
-      </div>
+        ) : null}
+      </header>
 
-      {/* Pipeline list */}
-      {(pipelinesQuery.data ?? []).length === 0 ? (
-        <section className="d-card grid justify-items-center gap-2 py-12 text-center">
-          <h2 className="m-0 text-lg font-bold">{t('pipelines.emptyTitle')}</h2>
-          <p className="d-muted m-0 max-w-md text-sm">{t('pipelines.emptyDetail')}</p>
+      {pipelinesQuery.isSuccess && pipelines.length === 0 ? (
+        <section className="pl-stage">
+          <ol>
+            {STAGES.map((stage) => (
+              <li key={stage}>
+                <i className="pl-glyph" data-group={stage} aria-hidden="true">
+                  {STAGE_GLYPHS[stage]}
+                </i>
+                <b>{t(`pipelines.groups.${stage}`)}</b>
+              </li>
+            ))}
+          </ol>
+          <h2>{t('pipelines.emptyTitle')}</h2>
+          <p>{t('pipelines.emptyDetail')}</p>
+          {creator}
         </section>
-      ) : (
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          {(pipelinesQuery.data ?? []).map((p) => (
+      ) : null}
+
+      {naming && pipelines.length > 0 ? <section className="pl-card">{creator}</section> : null}
+
+      {pipelines.length > 0 ? (
+        <div className="pl-list">
+          {pipelines.map((p) => (
             <button
               key={p.id}
               type="button"
+              aria-pressed={activePipelineId === p.id}
               onClick={() => {
                 setActivePipelineId(p.id)
                 setActiveRunId(null)
               }}
-              className={`d-card flex cursor-pointer flex-col items-start gap-1 p-4 text-left ${
-                activePipelineId === p.id ? 'ring-2 ring-[var(--d-accent)]' : ''
-              }`}
             >
-              <span className="text-sm font-bold">{p.name}</span>
-              <span className="d-muted text-xs">{p.schedule_enabled ? 'Scheduled' : 'Manual'}</span>
+              <b>{p.name}</b>
+              <small data-on={p.schedule_enabled}>
+                {t(p.schedule_enabled ? 'pipelines.automatic' : 'pipelines.manual')}
+              </small>
             </button>
           ))}
         </div>
-      )}
+      ) : null}
 
-      {/* Mobile read-only notice (< 768px) */}
       {activePipelineId ? (
         <>
-          <div className="rounded-xl border border-[var(--d-line)] px-4 py-3 text-xs md:hidden">
-            {t('pipelines.mobileReadOnly')}
+          <div className="md:hidden">
+            <p className="pl-card pl-hint">{t('pipelines.mobileReadOnly')}</p>
           </div>
           <div className="hidden md:block">
-            <Suspense fallback={<div className="d-card p-6 text-xs">Loading builder…</div>}>
-              <PipelineCanvas
-                key={activePipelineId}
-                workspaceId={workspaceId}
-                pipelineId={activePipelineId}
-                nodeTypes={nodeTypesQuery.data ?? []}
-                initialGraph={parsedGraph}
-                runNodes={runNodesQuery.data ?? []}
-                onRunStarted={(id) => {
-                  setActiveRunId(id)
-                  void qc.invalidateQueries({
-                    queryKey: keys.pipelineRuns(workspaceId, activePipelineId),
-                  })
-                }}
-              />
-            </Suspense>
+            {draftQuery.isPending ? (
+              <p className="pl-card pl-hint">{t('pipelines.loading')}</p>
+            ) : (
+              <Suspense fallback={<p className="pl-card pl-hint">{t('pipelines.loading')}</p>}>
+                <PipelineCanvas
+                  key={activePipelineId}
+                  workspaceId={workspaceId}
+                  pipelineId={activePipelineId}
+                  nodeTypes={nodeTypesQuery.data ?? []}
+                  initialGraph={parseGraph(draftQuery.data?.graph_json)}
+                  scheduleEnabled={active?.schedule_enabled ?? false}
+                  runNodes={runNodesQuery.data ?? []}
+                  onRunStarted={(id) => {
+                    setActiveRunId(id)
+                    void qc.invalidateQueries({
+                      queryKey: keys.pipelineRuns(workspaceId, activePipelineId),
+                    })
+                  }}
+                  onScheduleSaved={() =>
+                    void qc.invalidateQueries({ queryKey: keys.pipelines(workspaceId) })
+                  }
+                />
+              </Suspense>
+            )}
           </div>
 
-          <section className="d-card grid gap-2 p-4 text-xs">
-            <h3 className="m-0 text-sm font-bold">{t('pipelines.liveRunTitle')}</h3>
-            {(runsQuery.data ?? []).length === 0 ? (
-              <p className="d-muted m-0">{t('pipelines.noRuns')}</p>
+          <section className="pl-card">
+            <h3>{t('pipelines.liveRunTitle')}</h3>
+            {runs.length === 0 ? (
+              <p className="pl-hint">{t('pipelines.noRuns')}</p>
             ) : (
-              <ul className="m-0 grid list-none gap-1.5 p-0">
-                {(runsQuery.data ?? []).slice(0, 8).map((r) => (
-                  <li
-                    key={r.id}
-                    className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--d-line)] pb-1.5 last:border-0"
-                  >
+              <ul className="pl-runs">
+                {runs.slice(0, 8).map((r) => (
+                  <li key={r.id}>
                     <button
                       type="button"
+                      aria-pressed={activeRunId === r.id}
                       onClick={() => setActiveRunId(r.id)}
-                      className="cursor-pointer border-0 bg-transparent p-0 font-mono text-xs underline"
                     >
-                      {r.id.slice(0, 12)}
+                      <time dateTime={r.created_at}>{formatTime(r.created_at)}</time>
+                      <b data-state={r.state}>
+                        {t(`pipelines.states.${r.state}`, { defaultValue: r.state })}
+                      </b>
+                      <span>{t('pipelines.rows', { count: r.rows_copied })}</span>
                     </button>
-                    <span className="font-semibold">{r.state}</span>
-                    <span className="d-muted tabular-nums">{r.rows_copied} rows</span>
+                    {r.failure_reason ? <p>{r.failure_reason}</p> : null}
                   </li>
                 ))}
               </ul>
@@ -195,4 +261,9 @@ export function PipelinesPage() {
       ) : null}
     </div>
   )
+}
+
+function formatTime(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }

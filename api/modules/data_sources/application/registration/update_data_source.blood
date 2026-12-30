@@ -13,7 +13,7 @@ pub fn update_data_source(workspace_id: str, actor_id: str, source_id: str, raw_
     if name.len() == 0 || name.len() > 120 { fail DataSourceError.InvalidName }
     let sources = list_sources(workspace_id.clone()) catch { _ => fail DataSourceError.Storage }
     let kind = ""
-    for s in sources { if s.id == source_id && s.status == "active" { kind = s.kind.clone() } }
+    for s in sources { if s.id == source_id && s.status != "disabled" { kind = s.kind.clone() } }
     if kind.len() == 0 { fail DataSourceError.NotFound }
     if kind == source_kind_name(SourceKind.HttpJson) && !is_acceptable_http_endpoint(endpoint.clone()) { fail DataSourceError.InvalidEndpoint }
     let changed = try { update_source_details(workspace_id.clone(), source_id.clone(), name.clone(), endpoint.clone())? } catch {

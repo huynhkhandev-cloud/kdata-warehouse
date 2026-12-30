@@ -27,6 +27,16 @@ pub fn upsert_warehouse_table(
     let _ = sql"INSERT INTO catalog.warehouse_tables (workspace_id, layer, table_name, display_name, origin_kind, origin_id, kind, columns_json, row_count) VALUES ($workspace_id, $layer, $table_name, $display_name, $origin_kind, $origin_id, $kind, $columns_json, $row_count) ON CONFLICT (workspace_id, layer, table_name) DO UPDATE SET display_name = EXCLUDED.display_name, kind = EXCLUDED.kind, columns_json = EXCLUDED.columns_json, row_count = EXCLUDED.row_count, updated_at = now()".exec()?
 }
 
+/// Takes a table out of the workspace catalog. The warehouse data itself is left in place.
+pub fn delete_warehouse_table(workspace_id: str, layer: str, table_name: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM catalog.warehouse_tables WHERE workspace_id = $workspace_id AND layer = $layer AND table_name = $table_name".exec()?
+}
+
+/// Takes every table a source or pipeline registered out of the catalog; warehouse data stays.
+pub fn delete_warehouse_tables_of_origin(workspace_id: str, origin_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM catalog.warehouse_tables WHERE workspace_id = $workspace_id AND origin_id = $origin_id".exec()?
+}
+
 pub fn list_warehouse_tables(workspace_id: str) -> Vec<WarehouseTableRecord> needs { sql.Db } fails { sql.Error } {
     sql"SELECT layer, table_name, display_name, origin_kind, origin_id, kind, columns_json, row_count FROM catalog.warehouse_tables WHERE workspace_id = $workspace_id ORDER BY layer, table_name".query_as<WarehouseTableRecord>()?
 }

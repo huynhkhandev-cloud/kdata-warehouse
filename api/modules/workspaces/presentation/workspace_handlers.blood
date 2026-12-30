@@ -56,7 +56,7 @@ fn list_members_handler(req: http.Request) -> http.Response needs { sql.Db } {
     let at: i64 = 0
     for r in rows {
         if kernel.in_page(at, q.limit, q.offset) {
-            let who = try { identity.find_user_by_id(r.user_id.clone())? } catch { _ => .None }
+            let who = try { identity.find_user_by_id(r.user_id.clone())? } catch { sql.Error.NotFound => .None, e => return error_response(WorkspaceError.Storage) }
             let name = if who is .Some(u) { u.display_name.clone() } else { "" }
             let mail = if who is .Some(u) { u.email.clone() } else { "" }
             items.push(MemberBody { user_id: r.user_id.clone(), role: r.role.clone(), display_name: name, email: mail })

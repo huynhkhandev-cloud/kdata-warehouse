@@ -3,6 +3,7 @@ Package {
     name: "data_sources"
     deps: [
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },
         Dep { name: "kernel", source: .Path { path: "../kernel" } },
         Dep { name: "audit", source: .Path { path: "../audit" }, caps: [.Clock, .Random] },
         Dep { name: "warehouse", source: .Path { path: "../warehouse" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
@@ -12,6 +13,5 @@ Package {
     ]
     test_deps: [
         Dep { name: "testing_support", source: .Path { path: "../testing_support" }, caps: [.Clock, .Fs, .Net, .Random] },
-        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },
     ]
 }

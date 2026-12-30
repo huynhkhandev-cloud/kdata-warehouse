@@ -130,6 +130,15 @@ pub fn read_object_mappings(workspace_id: str, actor_id: str, source_id: str) ->
     out
 }
 
+/// Stops bringing one table from a source and takes it out of the catalog. Rows already loaded stay in bronze.
+pub fn remove_source_object(workspace_id: str, actor_id: str, source_id: str, object_id: str) needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let .Some(obj) = find_source_object(workspace_id, source_id, object_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    catalog.delete_warehouse_table(workspace_id, "bronze", obj.bronze_table.clone()) catch { _ => fail DataSourceError.Storage }
+    delete_source_object(workspace_id, source_id, object_id) catch { _ => fail DataSourceError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.table_removed", target: obj.bronze_table.clone(), detail: obj.display_name.clone() }) catch { _ => fail DataSourceError.Storage }
+}
+
 /// First sync: extracts the object once, applies the saved mapping (rename, retype, skip), loads valid rows
 /// into bronze, records rejected rows with a reason, and registers the table in the catalog.
 pub fn confirm_source_object(master_key: [u8], workspace_id: str, actor_id: str, source_id: str, object_id: str) -> ConfirmResultBody needs { sql.Db, std.sys.Random, ConnectorDriver } fails { DataSourceError } {
@@ -198,7 +207,7 @@ pub fn confirm_source_object(master_key: [u8], workspace_id: str, actor_id: str,
         if bad_col.len() > 0 {
             rejected = rejected + 1
             if rejected <= 1000 {
-                insert_reject(workspace_id, source_id, object_id, batch_id.clone(), seq, bad_col.clone(), bad_reason.clone()) catch { _ => fail DataSourceError.Storage }
+                insert_reject(workspace_id, source_id, object_id, batch_id, seq, bad_col.clone(), bad_reason.clone()) catch { _ => fail DataSourceError.Storage }
             }
         } else {
             good.push(row)

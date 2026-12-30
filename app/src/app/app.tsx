@@ -25,7 +25,7 @@ import {
   VerifyEmailPage,
   safeReturnTo,
 } from '../features/auth/index.ts'
-import { AgentAccessPage } from '../features/agent-access/index.ts'
+import { AgentAccessPage, ConnectPage } from '../features/agent-access/index.ts'
 import { LandingPage } from '../features/landing/index.ts'
 import { PipelinesPage } from '../features/pipelines/index.ts'
 import { SourcesPage } from '../features/sources/index.ts'
@@ -141,6 +141,14 @@ export function App() {
                   <Route path="/reset-password" element={<ResetPasswordPage />} />
                 </Route>
 
+                <Route
+                  path="/connect"
+                  element={
+                    <RequireAuth>
+                      <ConnectPage />
+                    </RequireAuth>
+                  }
+                />
                 <Route path="/verify-email" element={<VerifyEmailPage />} />
                 <Route path="/invite/:token" element={<InvitePage />} />
 

@@ -50,7 +50,7 @@ pub fn validate_pipeline_draft(
         d.graph_json
     }
     let graph = std.json.decode<PipelineGraph>(raw) catch {
-        _ => return [ValidationIssue { node_id: "", code: "invalid_json", message: "Pipeline graph JSON could not be parsed." }],
+        std.json.Bad { .. } => return [ValidationIssue { node_id: "", code: "invalid_json", message: "Pipeline graph JSON could not be parsed." }],
     }
     validate_pipeline_graph(graph)
 }

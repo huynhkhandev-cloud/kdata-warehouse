@@ -9,17 +9,14 @@ interface HeaderRowGridProps {
 export function HeaderRowGrid({ grid, headerRow, onPick }: HeaderRowGridProps) {
   const { t } = useTranslation()
   return (
-    <div className="overflow-x-auto rounded-xl border border-[var(--d-line)]">
-      <table className="w-full border-collapse text-left text-xs">
+    <div className="wz-table">
+      <table>
         <tbody>
           {grid.slice(0, 30).map((row, r) => {
             const active = r + 1 === headerRow
             return (
-              <tr
-                key={r}
-                className={`border-b border-[var(--d-line)] last:border-0 ${active ? 'bg-[var(--d-accent)]/10 font-semibold' : ''}`}
-              >
-                <td className="px-3 py-1.5">
+              <tr key={r} data-picked={active}>
+                <td>
                   <button
                     type="button"
                     aria-pressed={active}
@@ -30,8 +27,8 @@ export function HeaderRowGrid({ grid, headerRow, onPick }: HeaderRowGridProps) {
                   </button>
                 </td>
                 {row.map((cell, c) => (
-                  <td key={c} className="px-3 py-1.5 whitespace-nowrap">
-                    {cell}
+                  <td key={c}>
+                    <span>{cell}</span>
                   </td>
                 ))}
               </tr>

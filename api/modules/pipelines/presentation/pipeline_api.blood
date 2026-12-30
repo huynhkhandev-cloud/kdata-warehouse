@@ -167,7 +167,7 @@ pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.D
         },
         ROUTE_VALIDATE_DRAFT => {
             let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
-            let body = try { req.json<DraftBody>()? } catch { _ => DraftBody { graph_json: "" } }
+            let body = try { req.json<DraftBody>()? } catch { http.Answered { .. } => DraftBody { graph_json: "" } }
             let issues = try { validate_pipeline_draft(workspace_id, caller.user_id, pipeline_id, body.graph_json)? } catch { e => return error_response(e) }
             let valid = issues.len() == 0
             http.Response.json(200u16, ValidationResultBody { valid: valid, issues: issues })

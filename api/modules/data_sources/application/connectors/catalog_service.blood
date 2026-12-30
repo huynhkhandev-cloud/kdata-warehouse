@@ -30,6 +30,58 @@ pub fn register_connector_source(
     id
 }
 
+/// Renames a source and, when `config_json` is given, replaces how it connects. New connection
+/// settings need the credential again, so a stored one is never sent to a different host.
+pub fn update_connector_source(
+    master_key: [u8],
+    workspace_id: str,
+    actor_id: str,
+    source_id: str,
+    raw_name: str,
+    config_json: str,
+    secret_payload: str,
+) -> () needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let name = raw_name.trim()
+    if name.len() == 0 || name.len() > 120 { fail DataSourceError.InvalidName }
+    let .Some(src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    if src.status == "disabled" { fail DataSourceError.NotFound }
+    if config_json.len() > 0 {
+        if secret_payload.len() == 0 { fail DataSourceError.InvalidEndpoint }
+        if src.connector_id == "postgres" {
+            let _ = validate_postgres_config(config_json) catch { _ => fail DataSourceError.InvalidEndpoint }
+        }
+    }
+    let renamed = try { update_source_details(workspace_id, source_id, name, src.endpoint)? } catch {
+        sql.Error.UniqueViolation => fail DataSourceError.InvalidName,
+        _ => fail DataSourceError.Storage,
+    }
+    if !renamed { fail DataSourceError.NotFound }
+    if config_json.len() > 0 {
+        let sealed = kernel.seal_secret(master_key, "${workspace_id}|${source_id}", secret_payload) catch { _ => fail DataSourceError.Internal }
+        let _ = update_source_config(workspace_id, source_id, config_json) catch { _ => fail DataSourceError.Storage }
+        let _ = replace_sealed_secret(workspace_id, source_id, sealed) catch { _ => fail DataSourceError.Storage }
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.update", target: source_id.clone(), detail: name }) catch { _ => fail DataSourceError.Storage }
+}
+
+/// Removes a source for good: its credential, table choices and catalog entries. Rows already
+/// loaded stay in the warehouse; schedules that read the source are paused.
+pub fn delete_connector_source(
+    workspace_id: str,
+    actor_id: str,
+    source_id: str,
+) -> () needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let .Some(_) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let _ = pause_schedules_for_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+    catalog.delete_warehouse_tables_of_origin(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+    delete_objects_of_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+    let gone = delete_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+    if !gone { fail DataSourceError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.delete", target: source_id.clone(), detail: "" }) catch { _ => fail DataSourceError.Storage }
+}
+
 /// Pauses every enabled pipeline schedule referencing `source_id` inside `workspace_id`.
 /// Lives here via direct parameterized SQL on `pipelines.schedules` to avoid a circular package dep.
 pub fn pause_schedules_for_source(workspace_id: str, source_id: str) -> i64 needs { sql.Db } fails { sql.Error } {

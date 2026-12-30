@@ -58,6 +58,7 @@ pub fn register_agent_routes(mut b: http.RouterBuilder) fails { http.RouteConfli
     b.add(.Get, "/v1/workspaces/{id}/agent-proposals", ROUTE_LIST_PROPOSALS)?
     b.add(.Post, "/v1/workspaces/{id}/agent-proposals/{proposal}/approve", ROUTE_APPROVE_PROPOSAL)?
     b.add(.Post, "/v1/workspaces/{id}/agent-proposals/{proposal}/reject", ROUTE_REJECT_PROPOSAL)?
+    register_oauth_server_routes(mut b)?
 }
 
 pub fn owns_route(route_id: u32) -> bool { route_id >= 1600u32 && route_id < 1700u32 }
@@ -72,13 +73,24 @@ fn extract_bearer_token(req: http.Request) -> str {
     ""
 }
 
-pub fn handle_agent_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+fn mcp_response(reply: McpReply) -> http.Response {
+    if reply.body.len() == 0 { return http.Response.empty(reply.status) }
+    http.Response.text(reply.status, reply.body.clone()).with_content_type("application/json")
+}
+
+pub fn handle_agent_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Env } {
+    if req.route_id() >= ROUTE_MCP_SHARED { return handle_oauth_server_request(req) }
     let .Some(workspace_id) = req.param(0) else { return error_response(AgentError.NotFound) }
     if req.route_id() == ROUTE_MCP_RPC {
         let token = extract_bearer_token(req)
         let body = std.text.from_utf8_lossy(req.body_bytes())
-        let res = try { handle_mcp_rpc(workspace_id, token, body)? } catch { e => return error_response(e) }
-        return http.Response.json(200u16, res)
+        let res = try { handle_mcp_rpc(workspace_id, token, body)? } catch {
+            e => {
+                if e == AgentError.Unauthenticated { return mcp_auth_challenge(error_response(e), "/v1/workspaces/${form_encode(workspace_id)}/mcp") }
+                return error_response(e)
+            },
+        }
+        return mcp_response(res)
     }
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     match req.route_id() {

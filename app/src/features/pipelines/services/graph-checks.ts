@@ -60,18 +60,3 @@ export function checkEdgeCompatibility(
   }
   return { ok: true }
 }
-
-export function layerBadgeClass(layer: PipelineLayer): string {
-  switch (layer) {
-    case 'bronzes':
-      return 'border-[#b45309]/50 bg-[#f59e0b]/12 text-[#92400e] dark:text-[#fcd34d]'
-    case 'silvers':
-      return 'border-slate-400/60 bg-slate-500/12 text-slate-700 dark:text-slate-200'
-    case 'golds':
-      return 'border-[#ca8a04]/55 bg-[#eab308]/16 text-[#854d0e] dark:text-[#fde047]'
-    case 'reports':
-      return 'border-[#0284c7]/50 bg-[#38bdf8]/14 text-[#075985] dark:text-[#7dd3fc]'
-    default:
-      return 'border-[var(--d-line)] bg-slate-500/8 text-[var(--d-muted)]'
-  }
-}

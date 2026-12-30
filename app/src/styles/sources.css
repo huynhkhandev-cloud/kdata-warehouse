@@ -19,14 +19,6 @@
   color: var(--s-muted);
   font-size: 17px;
 }
-.kdata-app .src-toast {
-  justify-self: center;
-  padding: 8px 18px;
-  border: 1px solid var(--s-line);
-  border-radius: 99px;
-  background: var(--s-panel);
-  font-size: 13px;
-}
 .kdata-app .src-stage {
   display: grid;
   justify-items: center;
@@ -336,6 +328,29 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+.kdata-app .src-row-note,
+.kdata-app .src-panel {
+  flex-basis: 100%;
+  margin: 0;
+}
+.kdata-app .src-panel {
+  padding: 16px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--s-line) 35%, transparent);
+}
+.kdata-app .src-panel-toggle {
+  justify-self: start;
+  padding: 0;
+}
+.kdata-app .src-confirm p {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+}
+.kdata-app .src-panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .kdata-app .src-alert {
   display: flex;

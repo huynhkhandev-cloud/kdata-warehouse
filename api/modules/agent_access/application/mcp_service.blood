@@ -9,42 +9,6 @@ pub struct CreatedTokenResult {
     pub approval_mode: bool,
 }
 
-@derive(std.Json)
-struct McpPipelineDto {
-    pub id: str,
-    pub name: str,
-    pub source_id: str,
-    pub schedule_seconds: i64,
-    pub schedule_enabled: bool,
-}
-
-@derive(std.Json)
-struct McpRunDto {
-    pub id: str,
-    pub pipeline_id: str,
-    pub state: str,
-    pub failure_reason: str,
-    pub rows_copied: i64,
-}
-
-@derive(std.Json)
-struct QueryGoldArgs { pub sql: str, pub limit: i64 = 50 }
-
-@derive(std.Json)
-struct RunPipelineArgs { pub pipeline_id: str, pub idempotency_key: str = "" }
-
-@derive(std.Json)
-struct CancelRunArgs { pub run_id: str }
-
-@derive(std.Json)
-struct GetPipelineArgs { pub pipeline_id: str }
-
-@derive(std.Json)
-struct EditPipelineArgs { pub pipeline_id: str, pub graph_json: str }
-
-@derive(std.Json)
-struct SetScheduleArgs { pub pipeline_id: str, pub cron: str, pub timezone: str = "UTC", pub catch_up: str = "latest_only", pub enabled: bool = true }
-
 fn authorize_admin(workspace_id: str, actor_id: str) -> () needs { sql.Db } fails { AgentError } {
     let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.ManageMembers) catch {
         workspaces.WorkspaceError.Forbidden => fail AgentError.Forbidden,
@@ -98,132 +62,72 @@ pub fn revoke_agent_token(workspace_id: str, actor_id: str, token_id: str) -> ()
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "agent_token.revoke", target: token_id.clone(), detail: "" }) catch { _ => fail AgentError.Storage }
 }
 
+/// Resolves a bearer token. An empty `workspace_id` takes the workspace the token was issued for.
 fn authenticate_agent_token(workspace_id: str, raw_token: str) -> AgentTokenRow needs { sql.Db } fails { AgentError } {
     let trimmed = raw_token.trim()
     if trimmed.len() == 0 { fail AgentError.Unauthenticated }
     let hash = hash_agent_token(trimmed)
     let .Some(tok) = find_token_by_hash(hash) catch { _ => fail AgentError.Storage } else { fail AgentError.Unauthenticated }
-    if tok.workspace_id != workspace_id { fail AgentError.Forbidden }
+    if workspace_id.len() > 0 && tok.workspace_id != workspace_id { fail AgentError.Forbidden }
     if tok.is_revoked || tok.is_expired { fail AgentError.Unauthenticated }
-    require_mcp_entitlement(workspace_id)?
+    require_mcp_entitlement(tok.workspace_id)?
     let recent = count_recent_token_calls(tok.id, 60) catch { _ => fail AgentError.Storage }
     if recent >= tok.rate_limit_per_min { fail AgentError.RateLimited }
-    let monthly = count_monthly_workspace_calls(workspace_id) catch { _ => fail AgentError.Storage }
+    let monthly = count_monthly_workspace_calls(tok.workspace_id) catch { _ => fail AgentError.Storage }
     if monthly >= MCP_MONTHLY_CALL_LIMIT { fail AgentError.QuotaExceeded }
     let _ = (try touch_token_last_used(tok.id)).ok()
     tok
 }
 
-fn execute_tool_inner(
-    workspace_id: str,
-    owner_id: str,
-    tool_name: str,
-    arguments_json: str,
-) -> str needs { sql.Db, std.sys.Random } fails { AgentError } {
-    match tool_name {
-        "list_sources" => {
-            let rows = data_sources.list_catalog_sources_of_workspace(workspace_id) catch { _ => fail AgentError.Storage }
-            std.json.encode(rows)
-        },
-        "list_pipelines" => {
-            let rows = pipelines.list_workspace_pipelines(workspace_id, owner_id) catch { _ => fail AgentError.Forbidden }
-            let out: Vec<McpPipelineDto> = []
-            for r in rows {
-                out.push(McpPipelineDto { id: r.id.clone(), name: r.name.clone(), source_id: r.source_id.clone(), schedule_seconds: r.schedule_seconds, schedule_enabled: r.schedule_enabled })
-            }
-            std.json.encode(out)
-        },
-        "get_pipeline" => {
-            let args = std.json.decode<GetPipelineArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            let d = pipelines.read_pipeline(workspace_id, owner_id, args.pipeline_id) catch { _ => fail AgentError.NotFound }
-            std.json.encode(McpPipelineDto { id: d.summary.id, name: d.summary.name, source_id: d.summary.source_id, schedule_seconds: d.summary.schedule_seconds, schedule_enabled: d.summary.schedule_enabled })
-        },
-        "validate_pipeline" => {
-            let args = std.json.decode<EditPipelineArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            let issues = pipelines.validate_pipeline_draft(workspace_id, owner_id, args.pipeline_id, args.graph_json) catch { _ => fail AgentError.NotFound }
-            std.json.encode(issues)
-        },
-        "get_run" => {
-            let args = std.json.decode<CancelRunArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            let run = pipelines.read_pipeline_run(workspace_id, owner_id, args.run_id) catch { _ => fail AgentError.NotFound }
-            std.json.encode(McpRunDto { id: run.id, pipeline_id: run.pipeline_id, state: run.state, failure_reason: run.failure_reason, rows_copied: run.rows_copied })
-        },
-        "run_pipeline" => {
-            let args = std.json.decode<RunPipelineArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            let idem = if args.idempotency_key.len() > 0 { args.idempotency_key } else { kernel.new_identifier() catch { _ => fail AgentError.Internal } }
-            let run_id = pipelines.execute_graph_run(workspace_id, owner_id, args.pipeline_id, idem) catch { _ => fail AgentError.InvalidRequest }
-            "{\"run_id\":\"${run_id}\"}"
-        },
-        "cancel_run" => {
-            let args = std.json.decode<CancelRunArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            pipelines.cancel_pipeline_run(workspace_id, owner_id, args.run_id) catch { _ => fail AgentError.InvalidRequest }
-            "{\"cancelled\":true}"
-        },
-        "set_schedule" => {
-            let args = std.json.decode<SetScheduleArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            let cron = pipelines.set_cron_schedule(workspace_id, owner_id, args.pipeline_id, args.cron, args.timezone, args.catch_up, 1, 300, args.enabled) catch { _ => fail AgentError.InvalidRequest }
-            "{\"cron\":\"${cron}\"}"
-        },
-        "edit_pipeline" => {
-            let args = std.json.decode<EditPipelineArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            pipelines.save_pipeline_draft(workspace_id, owner_id, args.pipeline_id, args.graph_json) catch { _ => fail AgentError.InvalidRequest }
-            "{\"draft_saved\":true}"
-        },
-        "query_gold" => {
-            let args = std.json.decode<QueryGoldArgs>(arguments_json) catch { _ => fail AgentError.InvalidRequest }
-            let cap = if args.limit < 1 || args.limit > MCP_MAX_QUERY_ROWS { MCP_MAX_QUERY_ROWS } else { args.limit }
-            let rows = warehouse.with_tenant_query_json(workspace_id, warehouse.WarehouseLayer.Golds, args.sql, cap) catch { _ => fail AgentError.Forbidden }
-            std.json.encode(rows)
-        },
-        "discover_source" => "[]",
-        _ => fail AgentError.NotFound,
+fn visible_tools_json(scopes_csv: str) -> str {
+    let out = ""
+    for tool in list_mcp_tools() {
+        if token_has_scope(scopes_csv, tool.scope) {
+            let entry = "{\"name\":${std.json.encode(tool.name)},\"description\":${std.json.encode(tool.description)},\"inputSchema\":${tool.input_schema}}"
+            out = if out.len() == 0 { entry } else { "${out},${entry}" }
+        }
     }
+    "{\"tools\":[${out}]}"
 }
 
-/// Handles a single MCP streamable-HTTP JSON-RPC request (`initialize`, `tools/list`, `tools/call`).
-pub fn handle_mcp_rpc(workspace_id: str, raw_token: str, body_json: str) -> JsonRpcResponse needs { sql.Db, std.sys.Random } fails { AgentError } {
-    let tok = authenticate_agent_token(workspace_id, raw_token)?
-    let rpc = std.json.decode<JsonRpcRequest>(body_json) catch { _ => fail AgentError.InvalidRequest }
-    match rpc.method {
-        "initialize" => JsonRpcResponse {
-            jsonrpc: "2.0",
-            id: rpc.id,
-            result_json: r#"{"protocolVersion":"2025-03-26","serverInfo":{"name":"kdata-mcp","version":"1.0.0"},"capabilities":{"tools":{}}}"#,
-            error_message: "",
-            data_only: true,
-        },
-        "tools/list" => {
-            let visible: Vec<McpToolSpec> = []
-            for tool in list_mcp_tools() {
-                if token_has_scope(tok.scopes_csv, tool.scope) {
-                    visible.push(tool.clone())
-                }
-            }
-            JsonRpcResponse { jsonrpc: "2.0", id: rpc.id, result_json: std.json.encode(visible), error_message: "", data_only: true }
-        },
-        "tools/call" => {
-            let call = std.json.decode<ToolCallParams>(rpc.params_json) catch { _ => fail AgentError.InvalidRequest }
-            let .Some(tool) = find_mcp_tool(call.name) else { fail AgentError.NotFound }
-            if !token_has_scope(tok.scopes_csv, tool.scope) { fail AgentError.Forbidden }
-            let call_id = kernel.new_identifier() catch { _ => fail AgentError.Internal }
-            let _ = (try record_mcp_call(call_id, workspace_id, tok.id, tool.name)).ok()
-            audit.record_audit_event(audit.AuditEntry { actor_id: "agent:${tok.id}", workspace_id: workspace_id.clone(), action: "mcp.tool_call", target: tool.name.clone(), detail: "owner=${tok.owner_id}" }) catch { _ => fail AgentError.Storage }
+fn call_tool(tok: AgentTokenRow, id: str, params: str) -> McpReply needs { sql.Db, std.sys.Random } fails { AgentError } {
+    let name = json_str_member(params, "name")
+    let arguments = json_member(params, "arguments", "{}")
+    let .Some(tool) = find_mcp_tool(name) else { return rpc_error(id, -32602, "Unknown tool.") }
+    if !token_has_scope(tok.scopes_csv, tool.scope) {
+        return rpc_tool_result(id, false, "This connection was not granted the ${tool.scope} permission.")
+    }
+    let workspace_id = tok.workspace_id.clone()
+    let call_id = kernel.new_identifier() catch { _ => fail AgentError.Internal }
+    let _ = (try record_mcp_call(call_id, workspace_id, tok.id, tool.name)).ok()
+    audit.record_audit_event(audit.AuditEntry { actor_id: "agent:${tok.id}", workspace_id: workspace_id.clone(), action: "mcp.tool_call", target: tool.name.clone(), detail: "owner=${tok.owner_id}" }) catch { _ => fail AgentError.Storage }
 
-            if tool.mutating && tok.approval_mode {
-                let prop_id = kernel.new_identifier() catch { _ => fail AgentError.Internal }
-                insert_proposal(prop_id, workspace_id, tok.id, tok.owner_id, tool.name, call.arguments_json) catch { _ => fail AgentError.Storage }
-                return JsonRpcResponse {
-                    jsonrpc: "2.0",
-                    id: rpc.id,
-                    result_json: "{\"status\":\"pending_approval\",\"proposal_id\":\"${prop_id}\"}",
-                    error_message: "",
-                    data_only: true,
-                }
-            }
-            let result = execute_tool_inner(workspace_id, tok.owner_id, tool.name, call.arguments_json)?
-            JsonRpcResponse { jsonrpc: "2.0", id: rpc.id, result_json: result, error_message: "", data_only: true }
+    if tool.mutating && tok.approval_mode {
+        let prop_id = kernel.new_identifier() catch { _ => fail AgentError.Internal }
+        insert_proposal(prop_id, workspace_id, tok.id, tok.owner_id, tool.name, arguments) catch { _ => fail AgentError.Storage }
+        return rpc_tool_result(id, true, "{\"status\":\"pending_approval\",\"proposal_id\":\"${prop_id}\",\"next\":\"A workspace admin must approve this in Agent access. Then call get_proposal for the result.\"}")
+    }
+    let outcome = execute_tool(workspace_id, tok.owner_id, tok.id, tool.name, arguments)?
+    rpc_tool_result(id, outcome.ok, outcome.text)
+}
+
+/// Handles one MCP streamable-HTTP message. Authentication failures fail; everything else is a JSON-RPC reply.
+pub fn handle_mcp_rpc(workspace_id: str, raw_token: str, body_json: str) -> McpReply needs { sql.Db, std.sys.Random } fails { AgentError } {
+    let tok = authenticate_agent_token(workspace_id, raw_token)?
+    let rpc = parse_rpc(body_json)
+    if rpc.error_code != 0 {
+        return rpc_error(rpc.id, rpc.error_code, "The message is not a JSON-RPC request.")
+    }
+    if rpc.id.len() == 0 { return McpReply { status: 202u16, body: "" } }
+    match rpc.method {
+        "initialize" => {
+            let version = negotiate_protocol_version(json_str_member(rpc.params, "protocolVersion"))
+            rpc_result(rpc.id, "{\"protocolVersion\":\"${version}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"kdata-mcp\",\"version\":\"1.0.0\"}}")
         },
-        _ => fail AgentError.InvalidRequest,
+        "ping" => rpc_result(rpc.id, "{}"),
+        "tools/list" => rpc_result(rpc.id, visible_tools_json(tok.scopes_csv)),
+        "tools/call" => call_tool(tok, rpc.id, rpc.params)?,
+        _ => rpc_error(rpc.id, -32601, "Method not found."),
     }
 }
 
@@ -231,11 +135,12 @@ pub fn approve_proposal(workspace_id: str, actor_id: str, proposal_id: str) -> s
     authorize_admin(workspace_id, actor_id)?
     let .Some(p) = find_proposal(workspace_id, proposal_id) catch { _ => fail AgentError.Storage } else { fail AgentError.NotFound }
     if p.state != "pending" { fail AgentError.InvalidRequest }
-    let result = execute_tool_inner(workspace_id, p.owner_id, p.tool_name, p.arguments_json)?
-    let ok = settle_proposal(workspace_id, proposal_id, "approved", actor_id, result) catch { _ => fail AgentError.Storage }
+    let outcome = execute_tool(workspace_id, p.owner_id, p.token_id, p.tool_name, p.arguments_json)?
+    if !outcome.ok { fail AgentError.InvalidRequest }
+    let ok = settle_proposal(workspace_id, proposal_id, "approved", actor_id, outcome.text) catch { _ => fail AgentError.Storage }
     if !ok { fail AgentError.InvalidRequest }
     audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "agent_proposal.approve", target: proposal_id.clone(), detail: p.tool_name.clone() }) catch { _ => fail AgentError.Storage }
-    result
+    outcome.text
 }
 
 pub fn reject_proposal(workspace_id: str, actor_id: str, proposal_id: str) -> () needs { sql.Db, std.sys.Random } fails { AgentError } {

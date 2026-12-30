@@ -8,7 +8,7 @@ fn master_key_or_empty() -> Vec<u8> needs { std.sys.Env } {
 /// The public API: every module's routes, dispatched to its handlers by route-id range.
 /// Startup validated the master key, so an empty key here only happens if the environment
 /// changes after boot, in which case sealing fails closed.
-layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
+layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         identity.register_identity_routes(mut b)?
         workspaces.register_workspace_routes(mut b)?

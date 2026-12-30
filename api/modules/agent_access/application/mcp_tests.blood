@@ -1,6 +1,40 @@
 namespace agent_access;
 
-test "MCP tool catalog, scopes, plan gating, approval flow, revoke, and prompt-injection-inert data" {
+fn rpc(id: str, method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"${method}\",\"params\":${params}}"
+}
+
+fn call(name: str, arguments: str) -> str {
+    rpc("7", "tools/call", "{\"name\":\"${name}\",\"arguments\":${arguments}}")
+}
+
+/// The text of a tool result, with the JSON string escaping undone.
+fn tool_text(reply: McpReply) -> str {
+    let out = try {
+        let root = std.json.Cursor.new(std.bytes.of_str(reply.body)[..])
+        let .Some(result) = root.get_field("result")? else { return "" }
+        let .Some(content) = result.get_field("content")? else { return "" }
+        content.index(0)?.opt_str("text")?
+    } catch { std.json.Bad { .. } => .None }
+    out.unwrap_or("")
+}
+
+fn text_field(json: str, key: str) -> str {
+    let found = try { std.json.Cursor.new(std.bytes.of_str(json)[..]).opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    found.unwrap_or("")
+}
+
+fn enable_mcp_plan(ws: str, tag: str) -> () needs { sql.Db } fails { sql.Error } {
+    let plan_id = "plan_mcp_${tag}"
+    let ver_id = "pv_mcp_${tag}"
+    let sub_id = "sub_mcp_${tag}"
+    let _ = sql"INSERT INTO commercial.plans (id, plan_key, name) VALUES ($plan_id, ${"biz_${tag}"}, 'Business')".exec()?
+    let _ = sql"INSERT INTO commercial.plan_versions (id, plan_id, version_number, status) VALUES ($ver_id, $plan_id, 1, 'published')".exec()?
+    let _ = sql"INSERT INTO commercial.plan_dimensions (plan_version_id, dimension_key, kind, enabled) VALUES ($ver_id, 'mcp.enabled', 'switch', true)".exec()?
+    let _ = sql"INSERT INTO commercial.subscriptions (id, workspace_id, plan_version_id, state) VALUES ($sub_id, $ws, $ver_id, 'active') ON CONFLICT (workspace_id) DO UPDATE SET plan_version_id = EXCLUDED.plan_version_id, state = 'active'".exec()?
+}
+
+test "MCP protocol: standard handshake, notifications, tool schemas, scopes, approval and revoke" {
     provide { std.sys.Host } {
         let .Some(cfg) = testing_support.test_pool_config()? else { return }
         provide { sql.pg.Open(cfg), std.sys.Random.Live } {
@@ -14,74 +48,126 @@ test "MCP tool catalog, scopes, plan gating, approval flow, revoke, and prompt-i
                 AgentError.Internal
             } catch { e => e }
             assert gated == AgentError.PlanGated
+            enable_mcp_plan(ws, tag)?
 
-            // Enable mcp.enabled on this workspace's pinned plan version for testing.
-            let plan_id = "plan_mcp_${tag}"
-            let ver_id = "pv_mcp_${tag}"
-            let sub_id = "sub_mcp_${tag}"
-            let _ = sql"INSERT INTO commercial.plans (id, plan_key, name) VALUES ($plan_id, ${"biz_${tag}"}, 'Business')".exec()?
-            let _ = sql"INSERT INTO commercial.plan_versions (id, plan_id, version_number, status) VALUES ($ver_id, $plan_id, 1, 'published')".exec()?
-            let _ = sql"INSERT INTO commercial.plan_dimensions (plan_version_id, dimension_key, kind, enabled) VALUES ($ver_id, 'mcp.enabled', 'switch', true)".exec()?
-            let _ = sql"INSERT INTO commercial.subscriptions (id, workspace_id, plan_version_id, state) VALUES ($sub_id, $ws, $ver_id, 'active') ON CONFLICT (workspace_id) DO UPDATE SET plan_version_id = EXCLUDED.plan_version_id, state = 'active'".exec()?
-
-            // Create token with read + run scopes and approval_mode ON.
             let created = create_agent_token(ws, owner, "Claude Assistant", ["sources:read", "pipelines:read", "pipelines:run"], true, 30)?
             assert created.token.starts_with("kd_ag_")
-            // Stored hash never equals plaintext token.
             let tokens = list_workspace_tokens(ws)?
             assert tokens.len() == 1
             assert tokens[0].id == created.id
 
-            // initialize works & marks data_only = true.
-            let init_res = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"1","method":"initialize","params_json":"{}"}"#)?
-            assert init_res.data_only
-            assert init_res.result_json.contains("kdata-mcp")
+            // initialize echoes a supported version and keeps the numeric id as a number.
+            let init = handle_mcp_rpc(ws, created.token, rpc("1", "initialize", r#"{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}"#))?
+            assert init.status == 200u16
+            assert init.body.contains(r#""id":1,"#)
+            assert init.body.contains(r#""protocolVersion":"2025-03-26""#)
+            assert init.body.contains("kdata-mcp")
+            let init_new = handle_mcp_rpc(ws, created.token, rpc(r#""abc""#, "initialize", r#"{"protocolVersion":"2099-01-01"}"#))?
+            assert init_new.body.contains(r#""id":"abc","#)
+            assert init_new.body.contains(r#""protocolVersion":"2025-06-18""#)
 
-            // tools/list hides tools outside granted scopes (e.g. query_gold requires data:query).
-            let list_res = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"2","method":"tools/list","params_json":"{}"}"#)?
-            assert list_res.result_json.contains("list_sources")
-            assert !list_res.result_json.contains("query_gold")
+            // Notifications are accepted with no body.
+            let note = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?
+            assert note.status == 202u16
+            assert note.body == ""
 
-            // Scope enforcement: calling query_gold without data:query returns Forbidden.
-            let denied = try {
-                let _ = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"3","method":"tools/call","params_json":"{\"name\":\"query_gold\",\"arguments_json\":\"{\\\"sql\\\":\\\"SELECT 1\\\"}\"}"}"#)?
-                AgentError.Internal
-            } catch { e => e }
-            assert denied == AgentError.Forbidden
+            let ping = handle_mcp_rpc(ws, created.token, rpc("2", "ping", "{}"))?
+            assert ping.body.contains(r#""result":{}"#)
+            let unknown = handle_mcp_rpc(ws, created.token, rpc("3", "resources/list", "{}"))?
+            assert unknown.body.contains("-32601")
+            let garbled = handle_mcp_rpc(ws, created.token, "not json")?
+            assert garbled.body.contains("-32700")
 
-            // Approval mode: mutating run_pipeline creates a pending proposal instead of executing.
+            // tools/list carries an input schema and hides tools outside the granted scopes.
+            let listed = handle_mcp_rpc(ws, created.token, rpc("4", "tools/list", "{}"))?
+            assert listed.body.contains(r#""result":{"tools":["#)
+            assert listed.body.contains(r#""inputSchema":{"type":"object""#)
+            assert listed.body.contains("list_tables")
+            assert !listed.body.contains("query_gold")
+            assert !listed.body.contains("create_pipeline")
+
+            let denied = handle_mcp_rpc(ws, created.token, call("query_gold", r#"{"sql":"SELECT 1"}"#))?
+            assert denied.body.contains(r#""isError":true"#)
+            assert tool_text(denied).contains("data:query")
+
+            // Approval mode: a mutating tool creates a pending proposal instead of executing.
             let p_id = pipelines.create_pipeline(ws, owner, "mcp_pipe_${tag}", "src")?
-            let run_res = handle_mcp_rpc(ws, created.token, "{\"jsonrpc\":\"2.0\",\"id\":\"4\",\"method\":\"tools/call\",\"params_json\":\"{\\\"name\\\":\\\"run_pipeline\\\",\\\"arguments_json\\\":\\\"{\\\\\\\"pipeline_id\\\\\\\":\\\\\\\"${p_id}\\\\\\\"}\\\"}\"}")?
-            assert run_res.result_json.contains("pending_approval")
+            let held = handle_mcp_rpc(ws, created.token, call("run_pipeline", r#"{"pipeline_id":"PID"}"#.replace("PID", p_id)))?
+            assert tool_text(held).contains("pending_approval")
             let proposals = list_workspace_proposals(ws)?
             assert proposals.len() == 1
             assert proposals[0].state == "pending"
+            let asked = handle_mcp_rpc(ws, created.token, call("get_proposal", r#"{"proposal_id":"PID"}"#.replace("PID", proposals[0].id)))?
+            assert tool_text(asked).contains(r#""state":"pending""#)
             reject_proposal(ws, owner, proposals[0].id)?
-            let after_rej = list_workspace_proposals(ws)?
-            assert after_rej[0].state == "rejected"
+            assert list_workspace_proposals(ws)?[0].state == "rejected"
 
-            // Audit trail records actor = agent:<token_id> and owning user.
             let saw_agent_audit = false
             for ev in audit.list_events_for_reader(ws, 50)? {
                 if ev.actor_id == "agent:${created.id}" && ev.detail.contains(owner) { saw_agent_audit = true }
             }
             assert saw_agent_audit
 
-            // Cross-workspace isolation: token from ws cannot access another workspace.
+            // Cross-workspace isolation.
             let ws_other = workspaces.create_workspace(owner, "Other", "oth-${tag}")?
             let cross = try {
-                let _ = handle_mcp_rpc(ws_other, created.token, r#"{"jsonrpc":"2.0","id":"5","method":"initialize","params_json":"{}"}"#)?
+                let _ = handle_mcp_rpc(ws_other, created.token, rpc("5", "initialize", "{}"))?
                 AgentError.Internal
             } catch { e => e }
             assert cross == AgentError.Forbidden
 
-            // Revoked token is rejected immediately.
             revoke_agent_token(ws, owner, created.id)?
             let revoked = try {
-                let _ = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"6","method":"initialize","params_json":"{}"}"#)?
+                let _ = handle_mcp_rpc(ws, created.token, rpc("6", "initialize", "{}"))?
                 AgentError.Internal
             } catch { e => e }
             assert revoked == AgentError.Unauthenticated
+        }
+    }
+}
+
+test "MCP agent builds a fact table end to end: tables, create, graph, publish, run, query" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "McpE2E", "mce-${tag}")?
+            enable_mcp_plan(ws, tag)?
+            let .Some(canon) = warehouse.canonical_tenant_uuid(ws.clone()) else { assert false; return }
+            let bronze = "brz_mcp_audit"
+            warehouse.create_tenant_table("bronzes", bronze, [warehouse.TenantColumn { name: "id", type_name: "text", nullable: true }, warehouse.TenantColumn { name: "username", type_name: "text", nullable: true }, warehouse.TenantColumn { name: "_batch", type_name: "text", nullable: true }, warehouse.TenantColumn { name: "_seq", type_name: "bigint", nullable: false }], ["_seq"], [])?
+            warehouse.ensure_tenant_partition(ws.clone(), "bronzes", bronze)?
+            let _ = warehouse.with_tenant_exec(ws.clone(), warehouse.WarehouseLayer.Bronzes, warehouse.TenantAccess.Ingest, "INSERT INTO bronzes.${bronze} (tenant_id, id, username, _batch, _seq) VALUES ('${canon}'::uuid, '1', 'an', 'b', 1), ('${canon}'::uuid, '2', 'an', 'b', 2), ('${canon}'::uuid, '2', 'an', 'b', 3), ('${canon}'::uuid, '3', 'binh', 'b', 4)")?
+            catalog.upsert_warehouse_table(ws.clone(), "bronze", bronze, "audit_logs", "source", "src-audit", "raw", r#"[{"name":"id","type_name":"text","sensitive":false},{"name":"username","type_name":"text","sensitive":false}]"#, 4)?
+
+            let tok = create_agent_token(ws, owner, "Builder", ["sources:read", "pipelines:read", "pipelines:run", "pipelines:edit", "data:query"], false, 30)?
+
+            let tables = tool_text(handle_mcp_rpc(ws, tok.token, call("list_tables", "{}"))?)
+            assert tables.contains("audit_logs") && tables.contains("src-audit") && tables.contains("username")
+            let steps = tool_text(handle_mcp_rpc(ws, tok.token, call("list_step_types", "{}"))?)
+            assert steps.contains("transform.dedupe") && steps.contains("model.fact")
+
+            let made = tool_text(handle_mcp_rpc(ws, tok.token, call("create_pipeline", r#"{"name":"fact audit","source_id":"src-audit"}"#))?)
+            let pid = text_field(made, "pipeline_id")
+            assert pid.len() > 0
+
+            let graph = r#"{"pipeline_id":"PID","graph":{"nodes":[{"id":"n_1","type":"source.postgres","config":{"source_id":"src-audit","object_id":"audit_logs"}},{"id":"n_2","type":"transform.dedupe","config":{"keys":["id"]}},{"id":"n_3","type":"model.fact","config":{"name":"mcp_fact_audit","grain":"one audit event","keys":["id"]}}],"edges":[{"from":"n_1","to":"n_2"},{"from":"n_2","to":"n_3"}]}}"#.replace("PID", pid)
+            let saved = tool_text(handle_mcp_rpc(ws, tok.token, call("edit_pipeline", graph))?)
+            assert saved.contains(r#""issues":[]"#)
+            let read = tool_text(handle_mcp_rpc(ws, tok.token, call("get_pipeline", r#"{"pipeline_id":"PID"}"#.replace("PID", pid)))?)
+            assert read.contains("transform.dedupe")
+
+            let published = tool_text(handle_mcp_rpc(ws, tok.token, call("publish_pipeline", r#"{"pipeline_id":"PID"}"#.replace("PID", pid)))?)
+            assert published.contains(r#""version":1"#)
+            let ran = tool_text(handle_mcp_rpc(ws, tok.token, call("run_pipeline", r#"{"pipeline_id":"PID"}"#.replace("PID", pid)))?)
+            assert ran.contains(r#""state":"succeeded""#)
+            let rows = tool_text(handle_mcp_rpc(ws, tok.token, call("query_gold", r#"{"sql":"SELECT count(*) AS n FROM golds.mcp_fact_audit"}"#))?)
+            assert rows.contains("3")
+
+            // A bad graph comes back as a readable tool error, not a transport failure.
+            let broken = handle_mcp_rpc(ws, tok.token, call("edit_pipeline", r#"{"pipeline_id":"PID","graph":{"nodes":[{"type":"source.postgres"}]}}"#.replace("PID", pid)))?
+            assert broken.status == 200u16 && broken.body.contains(r#""isError":true"#)
         }
     }
 }

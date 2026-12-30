@@ -195,7 +195,7 @@ pub fn validate_pipeline_graph(graph: PipelineGraph) -> Vec<ValidationIssue> {
             },
         }
         if is_model_node(node.r#type.clone()) {
-            let cfg = std.json.decode<ModelConfigShape>(node.config_json.clone()) catch { _ => ModelConfigShape { name: "", grain: "", keys: [] } }
+            let cfg = std.json.decode<ModelConfigShape>(node.config_json.clone()) catch { std.json.Bad { .. } => ModelConfigShape { name: "", grain: "", keys: [] } }
             if safe_table_name(cfg.name.clone()).len() == 0 {
                 issues.push(ValidationIssue { node_id: node.id.clone(), code: "missing_param", message: "Give the output table a name." })
             }
@@ -207,7 +207,7 @@ pub fn validate_pipeline_graph(graph: PipelineGraph) -> Vec<ValidationIssue> {
             }
         }
         if node.r#type == "transform.sql" {
-            let parsed = std.json.decode<SqlConfigShape>(node.config_json) catch { _ => SqlConfigShape { query: "" } }
+            let parsed = std.json.decode<SqlConfigShape>(node.config_json) catch { std.json.Bad { .. } => SqlConfigShape { query: "" } }
             if parsed.query.trim().len() == 0 {
                 issues.push(ValidationIssue { node_id: node.id.clone(), code: "missing_param", message: "SQL transform node requires a 'query' parameter." })
             } else {
@@ -256,8 +256,8 @@ pub fn validate_pipeline_graph(graph: PipelineGraph) -> Vec<ValidationIssue> {
             }
         }
         // Optional column contract check across edge config_json (`output_columns` -> `required_columns`).
-        let out_cfg = std.json.decode<SchemaColRule>(from_node.config_json) catch { _ => SchemaColRule { output_columns: [], required_columns: [] } }
-        let req_cfg = std.json.decode<SchemaColRule>(to_node.config_json) catch { _ => SchemaColRule { output_columns: [], required_columns: [] } }
+        let out_cfg = std.json.decode<SchemaColRule>(from_node.config_json) catch { std.json.Bad { .. } => SchemaColRule { output_columns: [], required_columns: [] } }
+        let req_cfg = std.json.decode<SchemaColRule>(to_node.config_json) catch { std.json.Bad { .. } => SchemaColRule { output_columns: [], required_columns: [] } }
         if out_cfg.output_columns.len() > 0 && req_cfg.required_columns.len() > 0 {
             for col in req_cfg.required_columns {
                 let present = for oc in out_cfg.output_columns { if oc == col { break true } } else { false }

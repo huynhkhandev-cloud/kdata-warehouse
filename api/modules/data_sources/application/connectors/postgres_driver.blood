@@ -1,0 +1,153 @@
+namespace data_sources;
+
+
+/// Largest table the first sync will load; a bigger one fails instead of loading a silent part.
+const MAX_SYNC_ROWS: u64 = 10_000u64
+
+const LIST_COLUMNS_SQL: str = "SELECT c.table_schema, c.table_name, c.column_name, c.data_type, c.is_nullable FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name WHERE t.table_type IN ('BASE TABLE', 'VIEW') AND c.table_schema <> 'information_schema' AND c.table_schema NOT LIKE 'pg\\_%' ORDER BY c.table_schema, c.table_name, c.ordinal_position"
+
+/// Real PostgreSQL adapter. Connectors without a live adapter still go to the demo stub.
+pub layer LiveConnectorDriver: ConnectorDriver needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    fn test_connection(connector_id: str, config_json: str, secret: str) -> bool fails { ConnectorErrorClass } {
+        if connector_id != "postgres" {
+            return provide { StubConnectorDriver } { ConnectorDriver.test_connection(connector_id, config_json, secret)? }
+        }
+        let conn = open_postgres(config_json, secret)?
+        pg.Conn.close(move conn)
+        true
+    }
+    fn discover(connector_id: str, config_json: str, secret: str) -> Vec<DiscoveredObject> fails { ConnectorErrorClass } {
+        if connector_id != "postgres" {
+            return provide { StubConnectorDriver } { ConnectorDriver.discover(connector_id, config_json, secret)? }
+        }
+        let conn = open_postgres(config_json, secret)?
+        defer pg.Conn.close(move conn)
+        list_postgres_objects(mut conn)?
+    }
+    fn preview(connector_id: str, config_json: str, secret: str, object_id: str, max_rows: u64) -> PreviewResult fails { ConnectorErrorClass } {
+        if connector_id != "postgres" {
+            return provide { StubConnectorDriver } { ConnectorDriver.preview(connector_id, config_json, secret, object_id, max_rows)? }
+        }
+        let conn = open_postgres(config_json, secret)?
+        defer pg.Conn.close(move conn)
+        let (columns, rows) = read_postgres_object(mut conn, object_id, max_rows)?
+        PreviewResult { columns: columns, rows: rows, warnings: [] }
+    }
+    fn extract(connector_id: str, config_json: str, secret: str, object_id: str, strategy: str, watermark: str) -> ExtractBatch fails { ConnectorErrorClass } {
+        if connector_id != "postgres" {
+            return provide { StubConnectorDriver } { ConnectorDriver.extract(connector_id, config_json, secret, object_id, strategy, watermark)? }
+        }
+        let conn = open_postgres(config_json, secret)?
+        defer pg.Conn.close(move conn)
+        let (columns, rows) = read_postgres_object(mut conn, object_id, MAX_SYNC_ROWS + 1u64)?
+        if rows.len() > MAX_SYNC_ROWS { fail ConnectorErrorClass.Fatal }
+        ExtractBatch { columns: columns, rows: rows, next_watermark: "", warnings: [] }
+    }
+    fn list_options(connector_id: str, config_json: str, secret: str, field: str) -> Vec<OptionItem> fails { ConnectorErrorClass } {
+        provide { StubConnectorDriver } { ConnectorDriver.list_options(connector_id, config_json, secret, field)? }
+    }
+}
+
+/// Opens a connection to a tenant's database. Every resolved address is checked before dialing the
+/// checked one, so a public hostname cannot point the server at an internal service.
+fn open_postgres(config_json: str, password: str) -> pg.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { ConnectorErrorClass } {
+    let cfg = validate_postgres_config(config_json)?
+    let addresses: Vec<str> = try { std.sys.Dns.resolve(cfg.host)? } catch { _ => fail ConnectorErrorClass.Config }
+    let ip = pick_public_address(addresses)?
+    let socket = try {
+        std.sys.Net.connect(std.sys.SocketAddr.v4(ip, cfg.port.to_u64().to_u16()), .Some(std.os.Timespec { sec: TEST_CONNECTION_TIMEOUT_SECS, nsec: 0 }))?
+    } catch { _ => fail ConnectorErrorClass.Transient }
+    let sslmode: pg.SslMode = if cfg.ssl_mode == "disable" { .Disable } else if cfg.ssl_mode == "verify-full" { .VerifyFull } else { .Require }
+    let settings = pg.Config {
+        host: cfg.host,
+        port: cfg.port.to_u64().to_u16(),
+        user: cfg.username,
+        password: password.clone(),
+        database: cfg.database,
+        sslmode: sslmode,
+        application_name: "kdata",
+        connect_timeout_ms: 15_000u64,
+        prepare: .None,
+    }
+    try { pg.connect_with_stream(settings, pg.TcpTransport.new(move socket))? } catch { e => fail classify_pg_error(e) }
+}
+
+/// First IPv4 address to dial. One internal address among the answers rejects the whole host.
+fn pick_public_address(addresses: Vec<str>) -> std.sys.Ipv4Addr fails { ConnectorErrorClass } {
+    let target: Option<std.sys.Ipv4Addr> = .None
+    for address in addresses {
+        let parsed: Option<std.sys.Ipv4Addr> = try { .Some(std.sys.Ipv4Addr.parse(address)?) } catch { std.Malformed => .None }
+        let .Some(ip) = parsed else { continue }
+        if kernel.host_is_forbidden(address) { fail ConnectorErrorClass.Config }
+        if target is .None { target = .Some(ip) }
+    }
+    let .Some(ip) = target else { fail ConnectorErrorClass.Config }
+    ip
+}
+
+fn classify_pg_error(e: pg.Error) -> ConnectorErrorClass {
+    match e {
+        .Auth(_) => ConnectorErrorClass.Auth,
+        .Config(_) => ConnectorErrorClass.Config,
+        .Server(server) => if server.is_invalid_password() || server.code.starts_with("28") { ConnectorErrorClass.Auth } else { ConnectorErrorClass.Config },
+        .Io(_) => ConnectorErrorClass.Transient,
+        .Tls(_) => ConnectorErrorClass.Transient,
+        .Closed => ConnectorErrorClass.Transient,
+        _ => ConnectorErrorClass.Fatal,
+    }
+}
+
+/// Runs one query inside a read-only, time-limited transaction.
+fn query_read_only(mut conn: pg.Conn, statement: str) -> Vec<Vec<str>> needs { std.sys.Net, std.sys.Poll } fails { ConnectorErrorClass } {
+    try {
+        let _ = conn.simple_query("BEGIN READ ONLY; SET LOCAL statement_timeout = 30000")?
+        let result = conn.query(statement, [], 0u64, .None)?
+        let _ = conn.simple_query("COMMIT")?
+        let rows: Vec<Vec<str>> = []
+        for raw in result.rows {
+            let row: Vec<str> = []
+            for cell in raw {
+                let text = if cell is .Some(bytes) { std.text.from_utf8_lossy(bytes.view_of()) } else { "" }
+                row.push(text)
+            }
+            rows.push(row)
+        }
+        rows
+    } catch { e => fail classify_pg_error(e) }
+}
+
+/// Every table and view the account can see, with its columns mapped to warehouse types.
+pub fn list_postgres_objects(mut conn: pg.Conn) -> Vec<DiscoveredObject> needs { std.sys.Net, std.sys.Poll } fails { ConnectorErrorClass } {
+    let rows = query_read_only(mut conn, LIST_COLUMNS_SQL)?
+    let objects: Vec<DiscoveredObject> = []
+    let columns: Vec<DiscoveredColumn> = []
+    let n: u64 = rows.len()
+    for i in 0u64..n {
+        columns.push(DiscoveredColumn { name: rows[i][2].clone(), type_name: map_postgres_type(rows[i][3].clone()), nullable: rows[i][4] == "YES" })
+        let last = i + 1u64 == n || rows[i + 1u64][0] != rows[i][0] || rows[i + 1u64][1] != rows[i][1]
+        if last {
+            objects.push(DiscoveredObject { id: "${rows[i][0]}.${rows[i][1]}", schema_name: rows[i][0].clone(), name: rows[i][1].clone(), kind: "table", columns: columns.clone() })
+            columns = []
+        }
+    }
+    objects
+}
+
+fn quote_pg_ident(name: str) -> str {
+    "\"${name.replace("\"", "\"\"")}\""
+}
+
+/// Reads up to `limit` rows as text. `object_id` is matched against the database's own catalog, so
+/// only names the database reported are ever placed in the statement.
+pub fn read_postgres_object(mut conn: pg.Conn, object_id: str, limit: u64) -> (Vec<DiscoveredColumn>, Vec<Vec<str>>) needs { std.sys.Net, std.sys.Poll } fails { ConnectorErrorClass } {
+    let objects = list_postgres_objects(mut conn)?
+    for object in objects {
+        if object.id != object_id { continue }
+        let fields: Vec<str> = []
+        for column in object.columns { fields.push("${quote_pg_ident(column.name)}::text") }
+        let statement = "SELECT ${std.text.join(fields, ", ")} FROM ${quote_pg_ident(object.schema_name)}.${quote_pg_ident(object.name)} LIMIT ${limit}"
+        let rows = query_read_only(mut conn, statement)?
+        return (object.columns.clone(), rows)
+    }
+    fail ConnectorErrorClass.SourceSchemaChanged
+}

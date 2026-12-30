@@ -19,13 +19,14 @@ interface RequestOptions {
   readonly method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   readonly json?: unknown
   readonly text?: string
+  readonly headers?: Readonly<Record<string, string>>
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 
 /** The only place that calls fetch; services wrap it with typed paths. */
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = { ...options.headers }
   const token = readToken()
   if (token !== null) headers.authorization = `Bearer ${token}`
   let body: string | undefined

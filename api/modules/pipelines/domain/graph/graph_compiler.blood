@@ -62,7 +62,7 @@ fn is_data_column(name: str) -> bool { warehouse.is_valid_pg_ident(name) && !nam
 
 /// Resolves a source node to the bronze table its data source landed.
 fn compile_source(config_json: str, tables: Vec<ReadableTable>) -> Compiled {
-    let cfg = std.json.decode<SourceCfg>(config_json) catch { _ => return fail_with("bad_config") }
+    let cfg = std.json.decode<SourceCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
     if cfg.source_id.len() == 0 { return fail_with("source_not_chosen") }
     let hint = if cfg.tab.len() > 0 { cfg.tab.clone() } else if cfg.object_id.len() > 0 { cfg.object_id.clone() } else if cfg.collection.len() > 0 { cfg.collection.clone() } else { cfg.report_preset.clone() }
     let pick: Option<ReadableTable> = .None
@@ -79,7 +79,7 @@ fn compile_source(config_json: str, tables: Vec<ReadableTable>) -> Compiled {
 }
 
 fn compile_join(config_json: str, input: Rel, tables: Vec<ReadableTable>) -> Compiled {
-    let cfg = std.json.decode<JoinCfg>(config_json) catch { _ => return fail_with("bad_config") }
+    let cfg = std.json.decode<JoinCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
     let .Some(lk) = find_col(input.cols.clone(), cfg.left_key.clone()) else { return fail_with("left_key_missing") }
     let right: Option<ReadableTable> = .None
     for t in tables { if t.table_name == cfg.with_table { right = .Some(ReadableTable { schema: t.schema.clone(), table_name: t.table_name.clone(), display_name: t.display_name.clone(), origin_id: t.origin_id.clone(), cols: t.cols.clone() }) } }
@@ -94,7 +94,7 @@ fn compile_join(config_json: str, input: Rel, tables: Vec<ReadableTable>) -> Com
     }
     for c in rt.cols {
         if !is_data_column(c.name.clone()) || c.name == cfg.right_key { continue }
-        let clash = find_col(input.cols.clone(), c.name.clone()).is_some()
+        let clash = find_col(input.cols, c.name).is_some()
         let out_name = if clash { "r_${c.name}" } else { c.name.clone() }
         cols.push(RelCol { name: out_name.clone(), type_name: c.type_name.clone() })
         items = "${items}, r.${quote_ident(c.name.clone())} AS ${quote_ident(out_name)}"
@@ -110,13 +110,13 @@ fn aggregate_type(fn_name: str, source_type: str) -> str {
 }
 
 fn compile_aggregate(config_json: str, input: Rel) -> Compiled {
-    let cfg = std.json.decode<AggregateCfg>(config_json) catch { _ => return fail_with("bad_config") }
+    let cfg = std.json.decode<AggregateCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
     if cfg.group_by.len() == 0 && cfg.measures.len() == 0 { return fail_with("nothing_to_calculate") }
     let cols: Vec<RelCol> = []
     let items = ""
     let groups = ""
     for g in cfg.group_by {
-        let .Some(c) = find_col(input.cols.clone(), g.clone()) else { return fail_with("column_missing:${g}") }
+        let .Some(c) = find_col(input.cols, g) else { return fail_with("column_missing:${g}") }
         cols.push(RelCol { name: c.name.clone(), type_name: c.type_name.clone() })
         items = if items.len() == 0 { quote_ident(g.clone()) } else { "${items}, ${quote_ident(g.clone())}" }
         groups = if groups.len() == 0 { quote_ident(g.clone()) } else { "${groups}, ${quote_ident(g.clone())}" }
@@ -124,7 +124,7 @@ fn compile_aggregate(config_json: str, input: Rel) -> Compiled {
     for m in cfg.measures {
         let ok_fn = m.r#fn == "sum" || m.r#fn == "count" || m.r#fn == "avg" || m.r#fn == "min" || m.r#fn == "max"
         if !ok_fn { return fail_with("bad_function") }
-        let .Some(c) = find_col(input.cols.clone(), m.column.clone()) else { return fail_with("column_missing:${m.column}") }
+        let .Some(c) = find_col(input.cols, m.column) else { return fail_with("column_missing:${m.column}") }
         let alias = safe_table_name(if m.r#as.len() > 0 { m.r#as.clone() } else { "${m.r#fn}_${m.column}" })
         if alias.len() == 0 { return fail_with("bad_name") }
         let expr = if m.r#fn == "sum" || m.r#fn == "avg" { "${m.r#fn}(${quote_ident(m.column.clone())}::double precision)" } else { "${m.r#fn}(${quote_ident(m.column.clone())})" }
@@ -144,7 +144,7 @@ pub fn compile_node(node_type: str, config_json: str, input: Rel, tables: Vec<Re
     }
     match node_type {
         "transform.rename" => {
-            let cfg = std.json.decode<RenameCfg>(config_json) catch { _ => return fail_with("bad_config") }
+            let cfg = std.json.decode<RenameCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
             let target = safe_table_name(cfg.to.clone())
             if find_col(input.cols.clone(), cfg.r#from.clone()).is_none() { return fail_with("column_missing:${cfg.r#from}") }
             if target.len() == 0 { return fail_with("bad_name") }
@@ -152,7 +152,7 @@ pub fn compile_node(node_type: str, config_json: str, input: Rel, tables: Vec<Re
             let items = ""
             for c in input.cols {
                 let renamed = c.name == cfg.r#from
-                let out_name = if renamed { target.clone() } else { c.name.clone() }
+                let out_name = if renamed { target } else { c.name }
                 cols.push(RelCol { name: out_name.clone(), type_name: c.type_name.clone() })
                 let part = if renamed { "${quote_ident(c.name.clone())} AS ${quote_ident(out_name)}" } else { quote_ident(c.name.clone()) }
                 items = if items.len() == 0 { part } else { "${items}, ${part}" }
@@ -160,7 +160,7 @@ pub fn compile_node(node_type: str, config_json: str, input: Rel, tables: Vec<Re
             done("SELECT ${items} FROM (${input.sql}) q", cols)
         },
         "transform.cast" => {
-            let cfg = std.json.decode<CastCfg>(config_json) catch { _ => return fail_with("bad_config") }
+            let cfg = std.json.decode<CastCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
             let .Some(pg) = warehouse.pg_column_type(cfg.to_type.clone()) else { return fail_with("bad_type") }
             if find_col(input.cols.clone(), cfg.column.clone()).is_none() { return fail_with("column_missing:${cfg.column}") }
             let cols: Vec<RelCol> = []
@@ -174,7 +174,7 @@ pub fn compile_node(node_type: str, config_json: str, input: Rel, tables: Vec<Re
             done("SELECT ${items} FROM (${input.sql}) q", cols)
         },
         "transform.filter" => {
-            let cfg = std.json.decode<FilterCfg>(config_json) catch { _ => return fail_with("bad_config") }
+            let cfg = std.json.decode<FilterCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
             if find_col(input.cols.clone(), cfg.column.clone()).is_none() { return fail_with("column_missing:${cfg.column}") }
             let c = quote_ident(cfg.column.clone())
             let cond = match cfg.op {
@@ -189,17 +189,17 @@ pub fn compile_node(node_type: str, config_json: str, input: Rel, tables: Vec<Re
             done("SELECT ${select_list(input.cols.clone())} FROM (${input.sql}) q WHERE ${cond}", input.cols.clone())
         },
         "transform.dedupe" => {
-            let cfg = std.json.decode<KeysCfg>(config_json) catch { _ => return fail_with("bad_config") }
+            let cfg = std.json.decode<KeysCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
             if cfg.keys.len() == 0 { return fail_with("keys_not_chosen") }
             let ks = ""
             for k in cfg.keys {
-                if find_col(input.cols.clone(), k.clone()).is_none() { return fail_with("column_missing:${k}") }
+                if find_col(input.cols, k).is_none() { return fail_with("column_missing:${k}") }
                 ks = if ks.len() == 0 { quote_ident(k.clone()) } else { "${ks}, ${quote_ident(k.clone())}" }
             }
             done("SELECT DISTINCT ON (${ks}) ${select_list(input.cols.clone())} FROM (${input.sql}) q ORDER BY ${ks}", input.cols.clone())
         },
         "quality.not_null" => {
-            let cfg = std.json.decode<ColumnCfg>(config_json) catch { _ => return fail_with("bad_config") }
+            let cfg = std.json.decode<ColumnCfg>(config_json) catch { std.json.Bad { .. } => return fail_with("bad_config") }
             if find_col(input.cols.clone(), cfg.column.clone()).is_none() { return fail_with("column_missing:${cfg.column}") }
             done("SELECT ${select_list(input.cols.clone())} FROM (${input.sql}) q", input.cols.clone())
         },

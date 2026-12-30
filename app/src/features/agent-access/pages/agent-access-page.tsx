@@ -22,6 +22,9 @@ const ALL_SCOPES = [
   'data:query',
 ] as const
 
+// The shared endpoint signs in through the browser; in development the API is on its own port.
+const MCP_URL = `${import.meta.env.VITE_PUBLIC_API_URL ?? 'http://localhost:8080'}/mcp`
+
 export function AgentAccessPage() {
   const { t } = useTranslation()
   const { workspaceId } = useWorkspace()
@@ -90,6 +93,14 @@ export function AgentAccessPage() {
           {t('agentAccess.endpointLabel')}: /v1/workspaces/{workspaceId}/mcp
         </p>
       </div>
+
+      <section className="d-card grid gap-2 p-4">
+        <h2 className="m-0 text-base font-bold">{t('agentAccess.installTitle')}</h2>
+        <p className="d-muted m-0 text-xs">{t('agentAccess.installBody')}</p>
+        <code className="d-row overflow-x-auto p-2.5 font-mono text-xs break-all">
+          claude mcp add --transport http kdata {MCP_URL}
+        </code>
+      </section>
 
       {isPlanGated ? (
         <div role="alert" className="d-card grid gap-1.5 border-[#d97706]/40 bg-[#d97706]/10 p-5">

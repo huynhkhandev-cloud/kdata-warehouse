@@ -45,6 +45,42 @@ CREATE INDEX IF NOT EXISTS agent_call_log_rate_idx ON agent_access.call_log (tok
 CREATE INDEX IF NOT EXISTS agent_call_log_month_idx ON agent_access.call_log (workspace_id, called_at DESC);
 "#
 
+const MIGRATION_AGENT_OAUTH: str = r#"
+CREATE TABLE IF NOT EXISTS agent_access.oauth_clients (
+    id             text PRIMARY KEY,
+    name           text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    redirect_uris  text NOT NULL,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_oauth_clients_created_idx ON agent_access.oauth_clients (created_at);
+
+CREATE TABLE IF NOT EXISTS agent_access.oauth_grants (
+    id                     text PRIMARY KEY,
+    client_id              text NOT NULL REFERENCES agent_access.oauth_clients (id) ON DELETE CASCADE,
+    workspace_id           text NOT NULL,
+    user_id                text NOT NULL,
+    redirect_uri           text NOT NULL,
+    code_challenge         text NOT NULL,
+    scopes_csv             text NOT NULL,
+    approval_mode          boolean NOT NULL,
+    code_hash              text NOT NULL UNIQUE,
+    code_expires_at        timestamptz NOT NULL,
+    code_used_at           timestamptz,
+    token_id               text NOT NULL DEFAULT '',
+    refresh_hash           text NOT NULL DEFAULT '',
+    previous_refresh_hash  text NOT NULL DEFAULT '',
+    refresh_expires_at     timestamptz,
+    created_at             timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_oauth_grants_refresh_idx ON agent_access.oauth_grants (refresh_hash);
+CREATE INDEX IF NOT EXISTS agent_oauth_grants_previous_idx ON agent_access.oauth_grants (previous_refresh_hash);
+"#
+
 pub fn agent_access_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026123005, name: "agent_access_create_tokens_and_proposals", up: MIGRATION_AGENT_ACCESS.clone() }]
+}
+
+/// Listed last in the registry: versions must run in ascending order.
+pub fn agent_oauth_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123009, name: "agent_access_create_oauth", up: MIGRATION_AGENT_OAUTH.clone() }]
 }

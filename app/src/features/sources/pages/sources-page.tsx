@@ -7,8 +7,10 @@ import '../../../styles/sources.css'
 import { ConnectorWizard } from '../components/connector-wizard.tsx'
 import { listWarehouseTables } from '../../datasets/services/datasets.service.ts'
 import { ConnectStage } from '../components/connect-stage.tsx'
-import { SourceList, type SourceUsage } from '../components/source-list.tsx'
+import { ManageTables } from '../components/manage-tables.tsx'
+import { SourceList, type SourceNote, type SourceUsage } from '../components/source-list.tsx'
 import {
+  deleteSource,
   disableSource,
   listCatalogSources,
   listConnectors,
@@ -22,7 +24,8 @@ export function SourcesPage() {
   const queryClient = useQueryClient()
   const [wizardOpen, setWizardOpen] = useState(false)
   const [reconnectId, setReconnectId] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<string | null>(null)
+  const [note, setNote] = useState<SourceNote | null>(null)
+  const [managing, setManaging] = useState<CatalogSource | null>(null)
 
   const connectorsQuery = useQuery({
     queryKey: keys.connectors,
@@ -42,19 +45,34 @@ export function SourcesPage() {
     enabled: workspaceId !== null,
   })
 
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: keys.sources(workspaceId ?? '') })
+    void queryClient.invalidateQueries({ queryKey: keys.warehouseTables(workspaceId ?? '') })
+  }
+  const failed = (src: CatalogSource, text: string) => setNote({ id: src.id, tone: 'bad', text })
+
   const testMutation = useMutation({
     mutationFn: (src: CatalogSource) => testSource(workspaceId ?? '', src.id),
-    onSuccess: (res) => {
-      setFeedback(res.message)
-      void queryClient.invalidateQueries({ queryKey: keys.sources(workspaceId ?? '') })
+    onMutate: () => setNote(null),
+    onSuccess: (res, src) => {
+      setNote({ id: src.id, tone: res.ok ? 'good' : 'bad', text: res.message })
+      refresh()
     },
+    onError: (_, src) => failed(src, t('sources.testFailed')),
   })
 
   const disableMutation = useMutation({
     mutationFn: (src: CatalogSource) => disableSource(workspaceId ?? '', src.id),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: keys.sources(workspaceId ?? '') })
-    },
+    onMutate: () => setNote(null),
+    onSuccess: refresh,
+    onError: (_, src) => failed(src, t('sources.disableFailed')),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (src: CatalogSource) => deleteSource(workspaceId ?? '', src.id),
+    onMutate: () => setNote(null),
+    onSuccess: refresh,
+    onError: (_, src) => failed(src, t('sources.remove.failed')),
   })
 
   if (!workspaceId) return null
@@ -78,13 +96,23 @@ export function SourcesPage() {
         <p>{t('sources.heroSub')}</p>
       </header>
 
-      {feedback ? (
-        <div role="status" className="src-toast">
-          {feedback}
-        </div>
+      {/* Panels opened from the list below would otherwise appear out of view. */}
+      {managing || wizardOpen ? (
+        <div ref={(el) => el?.scrollIntoView?.({ block: 'nearest' })} aria-hidden="true" />
       ) : null}
 
-      {wizardOpen ? (
+      {managing ? (
+        <ManageTables
+          key={managing.id}
+          workspaceId={workspaceId}
+          source={managing}
+          onClose={() => setManaging(null)}
+          onChanged={() => {
+            void queryClient.invalidateQueries({ queryKey: keys.sources(workspaceId) })
+            void queryClient.invalidateQueries({ queryKey: keys.warehouseTables(workspaceId) })
+          }}
+        />
+      ) : wizardOpen ? (
         <ConnectorWizard
           workspaceId={workspaceId}
           connectors={connectorsQuery.data ?? []}
@@ -115,6 +143,8 @@ export function SourcesPage() {
               <p className="src-none">{t('sources.emptyDetail')}</p>
             ) : (
               <SourceList
+                workspaceId={workspaceId}
+                note={note}
                 sources={sources}
                 usage={usage}
                 busyId={
@@ -122,11 +152,20 @@ export function SourcesPage() {
                     ? (testMutation.variables?.id ?? null)
                     : disableMutation.isPending
                       ? (disableMutation.variables?.id ?? null)
-                      : null
+                      : deleteMutation.isPending
+                        ? (deleteMutation.variables?.id ?? null)
+                        : null
                 }
                 onTest={(src) => testMutation.mutate(src)}
                 onReconnect={(src) => startWith(src.connector_id || src.kind)}
                 onDisable={(src) => disableMutation.mutate(src)}
+                onTables={setManaging}
+                onDelete={(src) => deleteMutation.mutate(src)}
+                onSaved={(src, connectionChanged) => {
+                  refresh()
+                  if (connectionChanged) testMutation.mutate(src)
+                  else setNote({ id: src.id, tone: 'good', text: t('sources.edit.saved') })
+                }}
               />
             )}
           </section>

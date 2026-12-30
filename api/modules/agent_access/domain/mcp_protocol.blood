@@ -1,0 +1,58 @@
+namespace agent_access;
+
+/// Protocol revisions this server speaks over streamable HTTP; the first is the default.
+pub const MCP_LATEST_VERSION: str = "2025-06-18"
+pub const MCP_PREVIOUS_VERSION: str = "2025-03-26"
+
+/// One HTTP reply: a JSON-RPC message with 200, or an empty body with 202 for notifications.
+pub struct McpReply { pub status: u16, pub body: str }
+
+/// A parsed JSON-RPC message. `id` and `params` keep their original JSON text; an empty `id` is a notification.
+pub struct RpcCall { pub error_code: i64, pub id: str, pub method: str, pub params: str }
+
+fn invalid_rpc(code: i64) -> RpcCall { RpcCall { error_code: code, id: "null", method: "", params: "{}" } }
+
+/// The raw JSON of one member of a JSON object, or `fallback` when absent.
+pub fn json_member(object_json: str, key: str, fallback: str) -> str {
+    let bytes = std.bytes.of_str(object_json)
+    let out = try {
+        match std.json.Cursor.new(bytes[..]).get_field(key)? {
+            .Some(found) => std.text.from_utf8_lossy(found.raw()?),
+            .None => fallback.clone(),
+        }
+    } catch { std.json.Bad { .. } => fallback.clone() }
+    out
+}
+
+/// One string member of a JSON object, or "" when absent or not a string.
+pub fn json_str_member(object_json: str, key: str) -> str {
+    let bytes = std.bytes.of_str(object_json)
+    let found = try { std.json.Cursor.new(bytes[..]).opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    found.unwrap_or("")
+}
+
+pub fn parse_rpc(body: str) -> RpcCall {
+    let well_formed = try { let _ = std.json.Value.parse(body)?; true } catch { std.json.Bad { .. } => false }
+    if !well_formed { return invalid_rpc(-32700) }
+    let method = json_str_member(body, "method")
+    if method.len() == 0 { return invalid_rpc(-32600) }
+    RpcCall { error_code: 0, id: json_member(body, "id", ""), method: method, params: json_member(body, "params", "{}") }
+}
+
+pub fn rpc_result(id: str, result_json: str) -> McpReply {
+    McpReply { status: 200u16, body: "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result_json}}" }
+}
+
+pub fn rpc_error(id: str, code: i64, message: str) -> McpReply {
+    McpReply { status: 200u16, body: "{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":${std.json.encode(message)}}}" }
+}
+
+/// A tool result. Failures the agent can act on are results with `isError`, not protocol errors.
+pub fn rpc_tool_result(id: str, ok: bool, text: str) -> McpReply {
+    let flag = if ok { "false" } else { "true" }
+    rpc_result(id, "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":${flag}}")
+}
+
+pub fn negotiate_protocol_version(requested: str) -> str {
+    if requested == MCP_PREVIOUS_VERSION { MCP_PREVIOUS_VERSION } else { MCP_LATEST_VERSION }
+}

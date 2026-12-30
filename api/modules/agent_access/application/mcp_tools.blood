@@ -1,0 +1,240 @@
+namespace agent_access;
+
+@derive(std.Json)
+struct McpPipelineDto {
+    pub id: str,
+    pub name: str,
+    pub source_id: str,
+    pub schedule_seconds: i64,
+    pub schedule_enabled: bool,
+}
+
+@derive(std.Json)
+struct QueryGoldArgs { pub sql: str, pub limit: i64 = 50 }
+@derive(std.Json)
+struct RunPipelineArgs { pub pipeline_id: str, pub idempotency_key: str = "" }
+@derive(std.Json)
+struct RunArgs { pub run_id: str }
+@derive(std.Json)
+struct PipelineArgs { pub pipeline_id: str }
+@derive(std.Json)
+struct ProposalArgs { pub proposal_id: str }
+@derive(std.Json)
+struct CreatePipelineArgs { pub name: str, pub source_id: str }
+@derive(std.Json)
+struct SetScheduleArgs { pub pipeline_id: str, pub cron: str, pub timezone: str = "UTC", pub catch_up: str = "latest_only", pub enabled: bool = true }
+
+/// What a tool hands back to the agent; `ok: false` carries a sentence it can act on.
+struct ToolOutcome { pub ok: bool, pub text: str }
+
+/// Horizontal gap between steps the agent did not position.
+const NODE_SPACING: i64 = 260
+
+fn done_with(text: str) -> ToolOutcome { ToolOutcome { ok: true, text: text.clone() } }
+fn refused(text: str) -> ToolOutcome { ToolOutcome { ok: false, text: text.clone() } }
+fn bad_arguments() -> ToolOutcome { refused("The arguments do not match the tool's input schema.") }
+
+fn pipeline_message(e: pipelines.PipelineError) -> str {
+    match e {
+        pipelines.PipelineError.NotFound => "Not found. It may not have a draft or a published version yet.",
+        pipelines.PipelineError.Forbidden => "The token owner is not allowed to do this.",
+        pipelines.PipelineError.InvalidName => "A value was not accepted (name, graph or schedule).",
+        pipelines.PipelineError.InvalidTransition => "Not possible in the current state. Call validate_pipeline to list the problems, and publish before running.",
+        _ => "The pipeline service could not complete the request.",
+    }
+}
+
+fn catalog_message(e: catalog.CatalogError) -> str {
+    match e {
+        catalog.CatalogError.Forbidden => "The token owner is not allowed to do this.",
+        _ => "Could not list the tables.",
+    }
+}
+
+/// `fallback` says what could not be read; a busy database is worth retrying, so it says so instead.
+fn read_message(e: sql.Error, fallback: str) -> str {
+    match e {
+        sql.Error.Busy => "The database is busy. Try again.",
+        sql.Error.Timeout => "The database took too long. Try again.",
+        _ => fallback.clone(),
+    }
+}
+
+fn query_message(e: warehouse.WarehouseError) -> str {
+    match e {
+        warehouse.WarehouseError.Storage => "The warehouse could not run the query. Check the table and column names, and that it is one read-only SELECT.",
+        _ => "The query was rejected. Only one read-only SELECT on this workspace's golds tables is allowed.",
+    }
+}
+
+fn str_list(items: Vec<str>) -> str {
+    let out = ""
+    for item in items { out = if out.len() == 0 { item.clone() } else { "${out},${item}" } }
+    "[${out}]"
+}
+
+fn tables_json(workspace_id: str, owner_id: str) -> ToolOutcome needs { sql.Db } {
+    let rows = try { catalog.list_workspace_warehouse_tables(workspace_id, owner_id)? } catch { e => return refused(catalog_message(e)) }
+    let out: Vec<str> = []
+    for r in rows {
+        out.push("{\"layer\":${std.json.encode(r.layer)},\"table_name\":${std.json.encode(r.table_name)},\"display_name\":${std.json.encode(r.display_name)},\"origin_id\":${std.json.encode(r.origin_id)},\"row_count\":${r.row_count},\"columns\":${r.columns_json}}")
+    }
+    done_with(str_list(out))
+}
+
+/// The draft as the agent writes it: each step's config is an object, not an encoded string.
+fn graph_view(graph_json: str) -> str {
+    let graph = std.json.decode<pipelines.PipelineGraph>(graph_json) catch { std.json.Bad { .. } => return "null" }
+    let nodes: Vec<str> = []
+    for n in graph.nodes {
+        let readable = try { let _ = std.json.Value.parse(n.config_json)?; true } catch { std.json.Bad { .. } => false }
+        let config = if readable { n.config_json.clone() } else { "{}" }
+        nodes.push("{\"id\":${std.json.encode(n.id)},\"type\":${std.json.encode(n.r#type)},\"config\":${config}}")
+    }
+    let edges: Vec<str> = []
+    for e in graph.edges { edges.push("{\"from\":${std.json.encode(e.from)},\"to\":${std.json.encode(e.to)}}") }
+    "{\"nodes\":${str_list(nodes)},\"edges\":${str_list(edges)}}"
+}
+
+/// Turns the agent's `graph` argument into the stored form. `.None` when a step or edge is incomplete.
+fn graph_from_arguments(arguments_json: str) -> Option<pipelines.PipelineGraph> {
+    let graph_json = json_member(arguments_json, "graph", "")
+    if graph_json.len() == 0 { return .None }
+    let node_bytes = std.bytes.of_str(json_member(graph_json, "nodes", "[]"))
+    let edge_bytes = std.bytes.of_str(json_member(graph_json, "edges", "[]"))
+    let nodes: Vec<pipelines.GraphNode> = []
+    let edges: Vec<pipelines.GraphEdge> = []
+    let complete = try {
+        let node_list = std.json.Cursor.new(node_bytes[..])
+        let index: i64 = 0
+        let ok = true
+        loop {
+            let .Some(item) = node_list.next_elem()? else { break }
+            let raw = std.text.from_utf8_lossy(item.raw()?)
+            let id = json_str_member(raw, "id")
+            let kind = json_str_member(raw, "type")
+            if id.len() == 0 || kind.len() == 0 { ok = false }
+            nodes.push(pipelines.GraphNode { id: id, r#type: kind, config_json: json_member(raw, "config", "{}"), position: pipelines.GraphPosition { x: index * NODE_SPACING, y: 0 } })
+            index = index + 1
+        }
+        let edge_list = std.json.Cursor.new(edge_bytes[..])
+        loop {
+            let .Some(item) = edge_list.next_elem()? else { break }
+            let raw = std.text.from_utf8_lossy(item.raw()?)
+            let from = json_str_member(raw, "from")
+            let to = json_str_member(raw, "to")
+            if from.len() == 0 || to.len() == 0 { ok = false }
+            edges.push(pipelines.GraphEdge { from: from, to: to })
+        }
+        ok
+    } catch { std.json.Bad { .. } => false }
+    if !complete { return .None }
+    .Some(pipelines.PipelineGraph { nodes: nodes, edges: edges, schedule: pipelines.GraphSchedule {} })
+}
+
+fn issues_of(workspace_id: str, owner_id: str, pipeline_id: str) -> ToolOutcome needs { sql.Db } {
+    let issues = try { pipelines.validate_pipeline_draft(workspace_id, owner_id, pipeline_id, "")? } catch { e => return refused(pipeline_message(e)) }
+    done_with("{\"issues\":${std.json.encode(issues)}}")
+}
+
+fn run_report(workspace_id: str, owner_id: str, run_id: str) -> ToolOutcome needs { sql.Db } {
+    let run = try { pipelines.read_pipeline_run(workspace_id, owner_id, run_id)? } catch { e => return refused(pipeline_message(e)) }
+    let steps = try { pipelines.list_run_node_rows(workspace_id, run_id)? } catch { e => return refused(read_message(e, "Could not read the steps of this run.")) }
+    let out: Vec<str> = []
+    for s in steps {
+        out.push("{\"node_id\":${std.json.encode(s.node_id)},\"state\":${std.json.encode(s.state)},\"rows\":${s.rows_out},\"message\":${std.json.encode(s.message)}}")
+    }
+    done_with("{\"run_id\":${std.json.encode(run.id)},\"pipeline_id\":${std.json.encode(run.pipeline_id)},\"state\":${std.json.encode(run.state)},\"failure_reason\":${std.json.encode(run.failure_reason)},\"steps\":${str_list(out)}}")
+}
+
+fn pipeline_view(workspace_id: str, owner_id: str, pipeline_id: str) -> ToolOutcome needs { sql.Db } {
+    let detail = try { pipelines.read_pipeline(workspace_id, owner_id, pipeline_id)? } catch { e => return refused(pipeline_message(e)) }
+    let draft = try { graph_view(pipelines.read_pipeline_draft(workspace_id, owner_id, pipeline_id)?.graph_json) } catch { pipelines.PipelineError.NotFound => "null", e => return refused(pipeline_message(e)) }
+    let latest = try { pipelines.find_latest_version(workspace_id, pipeline_id)? } catch { e => return refused(read_message(e, "Could not read the published version.")) }
+    let version = match latest { .Some(v) => "${v.version_number}", .None => "null" }
+    done_with("{\"pipeline_id\":${std.json.encode(detail.summary.id)},\"name\":${std.json.encode(detail.summary.name)},\"source_id\":${std.json.encode(detail.summary.source_id)},\"published_version\":${version},\"draft\":${draft}}")
+}
+
+fn execute_tool(
+    workspace_id: str,
+    owner_id: str,
+    token_id: str,
+    tool_name: str,
+    arguments_json: str,
+) -> ToolOutcome needs { sql.Db, std.sys.Random } fails { AgentError } {
+    match tool_name {
+        "list_sources" => {
+            let rows = data_sources.list_catalog_sources_of_workspace(workspace_id) catch { _ => fail AgentError.Storage }
+            done_with(std.json.encode(rows))
+        },
+        "list_tables" => tables_json(workspace_id, owner_id),
+        "list_step_types" => done_with(MCP_STEP_GUIDE),
+        "list_pipelines" => {
+            let rows = pipelines.list_workspace_pipelines(workspace_id, owner_id) catch { _ => fail AgentError.Forbidden }
+            let out: Vec<McpPipelineDto> = []
+            for r in rows {
+                out.push(McpPipelineDto { id: r.id.clone(), name: r.name.clone(), source_id: r.source_id.clone(), schedule_seconds: r.schedule_seconds, schedule_enabled: r.schedule_enabled })
+            }
+            done_with(std.json.encode(out))
+        },
+        "get_pipeline" => {
+            let args = std.json.decode<PipelineArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            pipeline_view(workspace_id, owner_id, args.pipeline_id)
+        },
+        "validate_pipeline" => {
+            let args = std.json.decode<PipelineArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            issues_of(workspace_id, owner_id, args.pipeline_id)
+        },
+        "get_run" => {
+            let args = std.json.decode<RunArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            run_report(workspace_id, owner_id, args.run_id)
+        },
+        "get_proposal" => {
+            let args = std.json.decode<ProposalArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            let found = find_proposal(workspace_id, args.proposal_id) catch { _ => fail AgentError.Storage }
+            let .Some(p) = found else { return refused("No such proposal.") }
+            if p.token_id != token_id { return refused("No such proposal.") }
+            let result = if p.result_json.len() > 0 { p.result_json.clone() } else { "null" }
+            done_with("{\"tool\":${std.json.encode(p.tool_name)},\"state\":${std.json.encode(p.state)},\"result\":${result}}")
+        },
+        "create_pipeline" => {
+            let args = std.json.decode<CreatePipelineArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            let id = try { pipelines.create_pipeline(workspace_id, owner_id, args.name, args.source_id)? } catch { e => return refused(pipeline_message(e)) }
+            done_with("{\"pipeline_id\":${std.json.encode(id)}}")
+        },
+        "edit_pipeline" => {
+            let args = std.json.decode<PipelineArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            let .Some(graph) = graph_from_arguments(arguments_json) else { return bad_arguments() }
+            try { pipelines.save_pipeline_draft(workspace_id, owner_id, args.pipeline_id, std.json.encode(graph))? } catch { e => return refused(pipeline_message(e)) }
+            issues_of(workspace_id, owner_id, args.pipeline_id)
+        },
+        "publish_pipeline" => {
+            let args = std.json.decode<PipelineArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            let version = try { pipelines.publish_pipeline_version(workspace_id, owner_id, args.pipeline_id)? } catch { e => return refused(pipeline_message(e)) }
+            done_with("{\"version\":${version}}")
+        },
+        "run_pipeline" => {
+            let args = std.json.decode<RunPipelineArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            let idem = if args.idempotency_key.len() > 0 { args.idempotency_key.clone() } else { kernel.new_identifier() catch { _ => fail AgentError.Internal } }
+            let run_id = try { pipelines.execute_graph_run(workspace_id, owner_id, args.pipeline_id, idem)? } catch { e => return refused(pipeline_message(e)) }
+            run_report(workspace_id, owner_id, run_id)
+        },
+        "cancel_run" => {
+            let args = std.json.decode<RunArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            try { pipelines.cancel_pipeline_run(workspace_id, owner_id, args.run_id)? } catch { e => return refused(pipeline_message(e)) }
+            done_with("{\"cancelled\":true}")
+        },
+        "set_schedule" => {
+            let args = std.json.decode<SetScheduleArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            let cron = try { pipelines.set_cron_schedule(workspace_id, owner_id, args.pipeline_id, args.cron, args.timezone, args.catch_up, 1, 300, args.enabled)? } catch { e => return refused(pipeline_message(e)) }
+            done_with("{\"cron\":${std.json.encode(cron)}}")
+        },
+        "query_gold" => {
+            let args = std.json.decode<QueryGoldArgs>(arguments_json) catch { std.json.Bad { .. } => return bad_arguments() }
+            let cap = if args.limit < 1 || args.limit > MCP_MAX_QUERY_ROWS { MCP_MAX_QUERY_ROWS } else { args.limit }
+            let rows = try { warehouse.with_tenant_query_json(workspace_id, warehouse.WarehouseLayer.Golds, args.sql, cap)? } catch { e => return refused(query_message(e)) }
+            done_with(str_list(rows))
+        },
+        _ => fail AgentError.NotFound,
+    }
+}

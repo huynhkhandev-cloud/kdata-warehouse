@@ -73,6 +73,13 @@ export interface ObjectDraft {
   readonly columns: readonly DraftColumn[]
 }
 
+export interface SavedObject {
+  readonly object_id: string
+  readonly display_name: string
+  readonly status: string
+  readonly rows_loaded: number
+}
+
 export interface ConfirmResult {
   readonly object_id: string
   readonly bronze_table: string

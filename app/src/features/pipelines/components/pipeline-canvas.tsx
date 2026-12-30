@@ -2,20 +2,29 @@ import '@xyflow/react/dist/style.css'
 import {
   Background,
   Controls,
-  MiniMap,
   ReactFlow,
+  useNodesState,
   type Connection,
   type Edge,
-  type Node,
+  type ReactFlowInstance,
 } from '@xyflow/react'
-import { useCallback, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import NodeConfigForm from './node-config-form.tsx'
+import { listWarehouseTables } from '../../datasets/services/datasets.service.ts'
+import { keys } from '../../../lib/query/keys.ts'
+import { measures, parseConfig, str, strList } from '../lib/node-config.ts'
 import {
-  checkEdgeCompatibility,
-  layerBadgeClass,
-  layerForNodeType,
-} from '../services/graph-checks.ts'
+  STEPS,
+  STEP_GROUPS,
+  isReady,
+  isSourceType,
+  sourceTable,
+  stepInfo,
+  stepKey,
+  type StepInfo,
+} from '../lib/steps.ts'
+import { checkEdgeCompatibility } from '../services/graph-checks.ts'
 import {
   dryRunPipeline,
   publishPipeline,
@@ -26,162 +35,192 @@ import {
 } from '../services/pipelines.service.ts'
 import type {
   DryRunNode,
-  GraphEdge,
   GraphNode,
+  GraphSchedule,
   NodeTypeSpec,
   PipelineGraph,
   RunNodeStatus,
   ValidationIssue,
 } from '../types/pipeline.types.ts'
+import { FlowNode, type StepFlowNode } from './flow-node.tsx'
+import NodeConfigForm from './node-config-form.tsx'
+import { Picker } from './picker.tsx'
+import { ScheduleCard } from './schedule-card.tsx'
 
 interface PipelineCanvasProps {
   readonly workspaceId: string
   readonly pipelineId: string
   readonly nodeTypes: readonly NodeTypeSpec[]
   readonly initialGraph: PipelineGraph
+  readonly scheduleEnabled: boolean
   readonly runNodes: readonly RunNodeStatus[]
   readonly onRunStarted: (runId: string) => void
+  readonly onScheduleSaved: () => void
 }
 
-const DEFAULT_SCHEDULE = {
-  cron: '0 6 * * *',
-  timezone: 'Asia/Ho_Chi_Minh',
-  catch_up: 'latest_only',
-  max_concurrency: 1,
-  timeout_seconds: 300,
-}
+const NODE_TYPES = { step: FlowNode }
+const DRAG_TYPE = 'application/x-kdata-step'
+const STEP_GAP = 260
 
 export default function PipelineCanvas({
   workspaceId,
   pipelineId,
   nodeTypes,
   initialGraph,
+  scheduleEnabled,
   runNodes,
   onRunStarted,
+  onScheduleSaved,
 }: PipelineCanvasProps) {
   const { t } = useTranslation()
   const [graph, setGraph] = useState<PipelineGraph>(initialGraph)
   const [history, setHistory] = useState<PipelineGraph[]>([])
   const [future, setFuture] = useState<PipelineGraph[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(initialGraph.nodes[0]?.id ?? null)
-  const [connectTarget, setConnectTarget] = useState('')
   const [issues, setIssues] = useState<readonly ValidationIssue[]>([])
   const [dryRun, setDryRun] = useState<readonly DryRunNode[]>([])
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [flow, setFlow] = useState<ReactFlowInstance<StepFlowNode> | null>(null)
+  const tablesQuery = useQuery({
+    queryKey: keys.warehouseTables(workspaceId),
+    queryFn: () => listWarehouseTables(workspaceId),
+  })
+  const tables = useMemo(() => tablesQuery.data ?? [], [tablesQuery.data])
 
-  // Schedule editor state
-  const [cron, setCron] = useState(initialGraph.schedule.cron || DEFAULT_SCHEDULE.cron)
-  const [timezone, setTimezone] = useState(
-    initialGraph.schedule.timezone || DEFAULT_SCHEDULE.timezone,
-  )
-  const [catchUp, setCatchUp] = useState(initialGraph.schedule.catch_up || 'latest_only')
-
-  const commitGraph = useCallback(
+  const save = useCallback(
     (next: PipelineGraph) => {
-      setHistory((prev) => [...prev.slice(-19), graph])
-      setFuture([])
       setGraph(next)
       void savePipelineDraft(workspaceId, pipelineId, next)
         .then(() => setStatusMsg(t('pipelines.autosaved')))
-        .catch(() => {})
+        .catch(() => setErrorMsg(t('pipelines.saveFailed')))
     },
-    [graph, pipelineId, t, workspaceId],
+    [pipelineId, t, workspaceId],
   )
 
-  const handleUndo = () => {
-    const prev = history[history.length - 1]
+  const commit = useCallback(
+    (next: PipelineGraph) => {
+      setHistory((prev) => [...prev.slice(-19), graph])
+      setFuture([])
+      setErrorMsg(null)
+      setIssues([])
+      setDryRun([])
+      save(next)
+    },
+    [graph, save],
+  )
+
+  const undo = () => {
+    const prev = history.at(-1)
     if (!prev) return
     setHistory((h) => h.slice(0, -1))
     setFuture((f) => [graph, ...f])
-    setGraph(prev)
+    save(prev)
   }
-
-  const handleRedo = () => {
+  const redo = () => {
     const next = future[0]
     if (!next) return
     setFuture((f) => f.slice(1))
     setHistory((h) => [...h, graph])
-    setGraph(next)
+    save(next)
   }
 
-  const addNode = (spec: NodeTypeSpec) => {
+  const nameOf = useCallback(
+    (node: GraphNode) => t(`pipelines.steps.${stepKey(node.type)}.name`),
+    [t],
+  )
+
+  const detailOf = useCallback(
+    (node: GraphNode): string => {
+      if (!isReady(node)) return t('pipelines.needsSetup')
+      const cfg = parseConfig(node.config_json)
+      if (isSourceType(node.type)) {
+        const table = sourceTable(node, tables)
+        return table?.display_name || table?.table_name || t('pipelines.needsSetup')
+      }
+      if (node.type === 'transform.join') {
+        const table = tables.find((x) => x.table_name === str(cfg, 'with_table'))
+        return table?.display_name || str(cfg, 'with_table')
+      }
+      if (node.type === 'transform.aggregate') {
+        const parts = measures(cfg).map((m) => `${t(`pipelines.cfg.fns.${m.fn}`)} ${m.column}`)
+        return parts.join(', ') || strList(cfg, 'group_by').join(', ')
+      }
+      if (node.type.startsWith('model.')) return str(cfg, 'name')
+      return str(cfg, 'column') || str(cfg, 'from') || strList(cfg, 'keys').join(', ')
+    },
+    [t, tables],
+  )
+
+  const connect = (base: PipelineGraph, from: GraphNode, to: GraphNode): PipelineGraph | null => {
+    const check = checkEdgeCompatibility(from, to, nodeTypes, base.edges)
+    if (!check.ok || isSourceType(to.type) || from.type.startsWith('model.')) return null
+    // A step takes one input, so a new connection replaces the old one.
+    return {
+      ...base,
+      edges: [...base.edges.filter((e) => e.to !== to.id), { from: from.id, to: to.id }],
+    }
+  }
+
+  const tryConnect = (from: string, to: string) => {
+    const a = graph.nodes.find((n) => n.id === from)
+    const b = graph.nodes.find((n) => n.id === to)
+    if (!a || !b) return
+    const next = connect(graph, a, b)
+    if (next) commit(next)
+    else setErrorMsg(t('pipelines.cannotConnect', { from: nameOf(a), to: nameOf(b) }))
+  }
+
+  const addStep = (step: StepInfo, at?: { x: number; y: number }) => {
     let seq = graph.nodes.length + 1
     while (graph.nodes.some((n) => n.id === `n_${seq}`)) seq += 1
-    const id = `n_${seq}`
-    const x = 40 + graph.nodes.length * 240
-    const node: GraphNode = {
-      id,
-      type: spec.type,
-      config_json: '{}',
-      position: { x, y: 60 },
-    }
-    commitGraph({ ...graph, nodes: [...graph.nodes, node] })
-    setSelectedId(id)
+    const selected = graph.nodes.find((n) => n.id === selectedId)
+    const tail = graph.nodes.filter((n) => !graph.edges.some((e) => e.from === n.id)).at(-1)
+    const previous = selected && !selected.type.startsWith('model.') ? selected : tail
+    let position =
+      at ??
+      (previous ? { x: previous.position.x + STEP_GAP, y: previous.position.y } : { x: 40, y: 80 })
+    // A second table starts its own row instead of covering an existing card.
+    const covers = (n: GraphNode) =>
+      Math.abs(n.position.x - position.x) < 200 && Math.abs(n.position.y - position.y) < 80
+    while (graph.nodes.some(covers)) position = { x: position.x, y: position.y + 100 }
+    const node: GraphNode = { id: `n_${seq}`, type: step.type, config_json: '{}', position }
+    const added = { ...graph, nodes: [...graph.nodes, node] }
+    commit((previous && !at && connect(added, previous, node)) || added)
+    setSelectedId(node.id)
+    requestAnimationFrame(() => void flow?.fitView({ padding: 0.25, maxZoom: 1, duration: 300 }))
   }
 
-  const deleteSelectedNode = () => {
-    if (!selectedId) return
-    commitGraph({
-      ...graph,
-      nodes: graph.nodes.filter((n) => n.id !== selectedId),
-      edges: graph.edges.filter((e) => e.from !== selectedId && e.to !== selectedId),
-    })
-    setSelectedId(null)
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    const step = STEPS.find((s) => s.type === e.dataTransfer.getData(DRAG_TYPE))
+    if (!step || !flow) return
+    e.preventDefault()
+    addStep(step, flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }))
   }
 
-  const tryAddEdge = useCallback(
-    (from: string, to: string) => {
-      const fromNode = graph.nodes.find((n) => n.id === from)
-      const toNode = graph.nodes.find((n) => n.id === to)
-      if (!fromNode || !toNode) return
-      const check = checkEdgeCompatibility(fromNode, toNode, nodeTypes, graph.edges)
-      if (!check.ok) {
-        if (check.reason === 'layer_violation') {
-          setErrorMsg(t('pipelines.layerViolation', { from: check.fromLayer, to: check.toLayer }))
-        } else if (check.reason === 'schema_mismatch') {
-          setErrorMsg(t('pipelines.schemaMismatch', { column: check.missingColumn ?? '' }))
-        } else {
-          setErrorMsg(t('errors.generic'))
-        }
-        return
-      }
-      setErrorMsg(null)
-      const exists = graph.edges.some((e) => e.from === from && e.to === to)
-      if (!exists) {
-        commitGraph({ ...graph, edges: [...graph.edges, { from, to } as GraphEdge] })
-      }
-    },
-    [commitGraph, graph, nodeTypes, t],
-  )
-
-  const onConnect = useCallback(
-    (connection: Connection) => {
-      if (connection.source && connection.target) {
-        tryAddEdge(connection.source, connection.target)
-      }
-    },
-    [tryAddEdge],
-  )
-
-  const flowNodes: Node[] = useMemo(
+  const drawn: StepFlowNode[] = useMemo(
     () =>
-      graph.nodes.map((n) => {
-        const layer = layerForNodeType(n.type, nodeTypes)
-        const rn = runNodes.find((r) => r.node_id === n.id)
-        return {
-          id: n.id,
-          position: { x: n.position.x, y: n.position.y },
-          data: {
-            label: `${n.type} (${t(`pipelines.layers.${layer}`)})${rn ? ` · ${rn.state}` : ''}`,
-          },
-          selected: n.id === selectedId,
-          className: `rounded-xl border px-3 py-2 text-xs font-semibold shadow-sm ${layerBadgeClass(layer)}`,
-        }
-      }),
-    [graph.nodes, nodeTypes, runNodes, selectedId, t],
+      graph.nodes.map((n) => ({
+        id: n.id,
+        type: 'step',
+        position: { ...n.position },
+        selected: n.id === selectedId,
+        data: {
+          glyph: stepInfo(n.type).glyph,
+          group: stepInfo(n.type).group,
+          title: nameOf(n),
+          detail: detailOf(n),
+          ready: isReady(n),
+          state: runNodes.find((r) => r.node_id === n.id)?.state ?? '',
+        },
+      })),
+    [graph.nodes, selectedId, nameOf, detailOf, runNodes],
   )
+  const [flowNodes, setFlowNodes, onNodesChange] = useNodesState<StepFlowNode>(drawn)
+  useEffect(() => {
+    setFlowNodes((prev) => drawn.map((n) => ({ ...prev.find((p) => p.id === n.id), ...n })))
+  }, [drawn, setFlowNodes])
 
   const flowEdges: Edge[] = useMemo(
     () =>
@@ -194,321 +233,279 @@ export default function PipelineCanvas({
     [graph.edges],
   )
 
-  const selectedNode = graph.nodes.find((n) => n.id === selectedId) ?? null
-  const selectedSpec = selectedNode
-    ? (nodeTypes.find((s) => s.type === selectedNode.type) ?? null)
-    : null
+  const selected = graph.nodes.find((n) => n.id === selectedId) ?? null
 
-  const updateSelectedConfig = (jsonText: string) => {
-    if (!selectedId) return
-    commitGraph({
-      ...graph,
-      nodes: graph.nodes.map((n) => (n.id === selectedId ? { ...n, config_json: jsonText } : n)),
+  const guard = async (work: () => Promise<void>) => {
+    setBusy(true)
+    setErrorMsg(null)
+    setStatusMsg(null)
+    try {
+      await work()
+    } catch (err) {
+      setErrorMsg(err instanceof Error && err.message ? err.message : t('errors.generic'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Saves and checks the flow; false when some step still needs attention. */
+  const check = async (next: PipelineGraph = graph): Promise<boolean> => {
+    await savePipelineDraft(workspaceId, pipelineId, next)
+    const res = await validatePipelineDraft(workspaceId, pipelineId, next)
+    // The server does not check every step's choices, so unfinished steps are listed here too.
+    const unfinished = next.nodes
+      .filter((n) => !isReady(n) && !res.issues.some((i) => i.node_id === n.id))
+      .map((n) => ({ node_id: n.id, code: 'missing_param', message: '' }))
+    setIssues([...unfinished, ...res.issues])
+    return res.valid && unfinished.length === 0
+  }
+
+  const tryRun = () =>
+    guard(async () => {
+      if (!(await check())) return
+      setDryRun(await dryRunPipeline(workspaceId, pipelineId))
+      setStatusMsg(t('pipelines.validOk'))
     })
-  }
 
-  const handleValidate = async () => {
-    setBusy(true)
-    setErrorMsg(null)
-    try {
-      const res = await validatePipelineDraft(workspaceId, pipelineId, graph)
-      setIssues(res.issues)
-      setStatusMsg(res.valid ? t('pipelines.validOk') : `${res.issues.length} issue(s)`)
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('errors.generic'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleDryRun = async () => {
-    setBusy(true)
-    setErrorMsg(null)
-    try {
-      await savePipelineDraft(workspaceId, pipelineId, graph)
-      const rows = await dryRunPipeline(workspaceId, pipelineId)
-      setDryRun(rows)
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('errors.generic'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handlePublish = async () => {
-    setBusy(true)
-    setErrorMsg(null)
-    try {
-      await savePipelineDraft(workspaceId, pipelineId, graph)
-      const res = await publishPipeline(workspaceId, pipelineId)
-      setStatusMsg(t('pipelines.publishedOk', { version: res.version }))
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('errors.generic'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleRunNow = async () => {
-    setBusy(true)
-    setErrorMsg(null)
-    try {
+  const runNow = () =>
+    guard(async () => {
+      if (!(await check())) return
+      await publishPipeline(workspaceId, pipelineId)
       const res = await startGraphRun(workspaceId, pipelineId)
-      setStatusMsg(t('pipelines.runStarted', { id: res.id }))
+      setStatusMsg(t('pipelines.runStarted'))
       onRunStarted(res.id)
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('errors.generic'))
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
 
-  const handleSaveSchedule = async () => {
-    setBusy(true)
-    try {
+  const saveSchedule = (schedule: GraphSchedule, enabled: boolean) =>
+    void guard(async () => {
+      const next = { ...graph, schedule }
+      await savePipelineDraft(workspaceId, pipelineId, next)
+      setGraph(next)
+      // A schedule runs the last published version, so publish what is on screen first.
+      if (enabled) {
+        if (!(await check(next))) return
+        await publishPipeline(workspaceId, pipelineId)
+      }
       await saveCronSchedule(workspaceId, pipelineId, {
-        cron,
-        timezone,
-        catch_up: catchUp,
-        enabled: true,
+        cron: schedule.cron,
+        timezone: schedule.timezone,
+        catch_up: schedule.catch_up,
+        enabled,
       })
-      setStatusMsg(t('pipelines.autosaved'))
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('errors.generic'))
-    } finally {
-      setBusy(false)
-    }
+      setStatusMsg(t(enabled ? 'pipelines.schedule.saved' : 'pipelines.schedule.stopped'))
+      onScheduleSaved()
+    })
+
+  const issueText = (issue: ValidationIssue): string => {
+    const node = graph.nodes.find((n) => n.id === issue.node_id)
+    const message = t(`pipelines.issues.${issue.code}`, { defaultValue: issue.message })
+    return node ? `${nameOf(node)}: ${message}` : message
   }
 
-  const families = Array.from(new Set(nodeTypes.map((n) => n.family)))
+  const offered = STEPS.filter((s) =>
+    nodeTypes.some(
+      (n) => n.supported && (isSourceType(s.type) ? isSourceType(n.type) : n.type === s.type),
+    ),
+  )
 
   return (
-    <div className="grid gap-4">
-      {/* Toolbar */}
-      <div className="d-card flex flex-wrap items-center gap-2 p-3">
-        <button
-          type="button"
-          onClick={handleUndo}
-          disabled={history.length === 0}
-          className="d-btn d-btn-quiet text-xs"
-        >
+    <div className="pl-builder">
+      <div className="pl-bar">
+        <button type="button" className="pl-btn" onClick={undo} disabled={history.length === 0}>
           {t('pipelines.undo')}
         </button>
-        <button
-          type="button"
-          onClick={handleRedo}
-          disabled={future.length === 0}
-          className="d-btn d-btn-quiet text-xs"
-        >
+        <button type="button" className="pl-btn" onClick={redo} disabled={future.length === 0}>
           {t('pipelines.redo')}
         </button>
+        <span role="status">{statusMsg}</span>
         <button
           type="button"
-          onClick={() => void handleValidate()}
-          disabled={busy}
-          className="d-btn d-btn-quiet text-xs"
-        >
-          {t('pipelines.validate')}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleDryRun()}
-          disabled={busy}
-          className="d-btn d-btn-quiet text-xs"
+          className="pl-btn"
+          onClick={() => void tryRun()}
+          disabled={busy || graph.nodes.length === 0}
         >
           {t('pipelines.dryRun')}
         </button>
         <button
           type="button"
-          onClick={() => void handlePublish()}
-          disabled={busy}
-          className="d-btn d-btn-primary text-xs"
-        >
-          {t('pipelines.publish')}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleRunNow()}
-          disabled={busy}
-          className="d-btn d-btn-primary text-xs"
+          className="pl-btn pl-btn-go"
+          onClick={() => void runNow()}
+          disabled={busy || graph.nodes.length === 0}
         >
           {t('pipelines.runNow')}
         </button>
-        {statusMsg ? <span className="d-muted ml-auto text-xs">{statusMsg}</span> : null}
       </div>
 
       {errorMsg ? (
-        <div
-          role="alert"
-          className="rounded-xl border border-[#dc2626]/35 bg-[#dc2626]/10 px-3.5 py-2 text-xs font-medium text-[#b91c1c] dark:text-[#fecaca]"
-        >
+        <p role="alert" className="pl-alert">
           {errorMsg}
-        </div>
+        </p>
       ) : null}
-
       {issues.length > 0 ? (
-        <ul className="m-0 grid list-none gap-1.5 rounded-xl border border-[#d97706]/35 bg-[#d97706]/10 p-3 text-xs">
-          {issues.map((iss, i) => (
+        <ul className="pl-issues">
+          {issues.map((issue, i) => (
             <li key={i}>
-              <button
-                type="button"
-                onClick={() => iss.node_id && setSelectedId(iss.node_id)}
-                className="cursor-pointer border-0 bg-transparent p-0 text-left font-medium underline"
-              >
-                {iss.node_id ? `[${iss.node_id}] ` : ''}
-                {iss.message}
+              <button type="button" onClick={() => issue.node_id && setSelectedId(issue.node_id)}>
+                {issueText(issue)}
               </button>
             </li>
           ))}
         </ul>
       ) : null}
 
-      {/* 3-pane builder: Palette | Canvas | Parameter panel */}
-      <div className="grid gap-3 lg:grid-cols-[200px_1fr_250px]">
-        <aside className="d-card grid max-h-[460px] content-start gap-3 overflow-y-auto p-3">
-          <h3 className="m-0 text-xs font-bold uppercase tracking-wider">
-            {t('pipelines.palette')}
-          </h3>
-          {families.map((fam) => (
-            <div key={fam} className="grid gap-1">
-              <p className="d-muted m-0 text-[10px] font-bold uppercase">{fam}</p>
-              {nodeTypes
-                .filter((s) => s.family === fam)
-                .map((spec) => (
+      <nav className="pl-palette" aria-label={t('pipelines.palette')}>
+        {STEP_GROUPS.map((group) => (
+          <div key={group}>
+            <p>{t(`pipelines.groups.${group}`)}</p>
+            <div>
+              {offered
+                .filter((s) => s.group === group)
+                .map((step) => (
                   <button
-                    key={spec.type}
+                    key={step.type}
                     type="button"
-                    onClick={() => addNode(spec)}
-                    className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold ${layerBadgeClass(spec.layer)}`}
+                    draggable
+                    title={t(`pipelines.steps.${stepKey(step.type)}.help`)}
+                    onDragStart={(e) => e.dataTransfer.setData(DRAG_TYPE, step.type)}
+                    onClick={() => addStep(step)}
                   >
-                    {t(`pipelines.nodeNames.${spec.type}`, { defaultValue: spec.display_name })}
+                    <i className="pl-glyph" data-group={group} aria-hidden="true">
+                      {step.glyph}
+                    </i>
+                    {t(`pipelines.steps.${stepKey(step.type)}.name`)}
                   </button>
                 ))}
             </div>
-          ))}
-        </aside>
+          </div>
+        ))}
+      </nav>
 
-        <div className="d-card h-[460px] overflow-hidden p-0">
-          <ReactFlow
+      <div className="pl-work">
+        <div className="pl-canvas" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+          {graph.nodes.length === 0 ? <p>{t('pipelines.canvasEmpty')}</p> : null}
+          <ReactFlow<StepFlowNode>
             nodes={flowNodes}
             edges={flowEdges}
-            onConnect={onConnect}
+            nodeTypes={NODE_TYPES}
+            onInit={setFlow}
+            onNodesChange={onNodesChange}
             onNodeClick={(_e, node) => setSelectedId(node.id)}
+            onNodeDragStop={(_e, moved) =>
+              commit({
+                ...graph,
+                nodes: graph.nodes.map((n) =>
+                  n.id === moved.id ? { ...n, position: moved.position } : n,
+                ),
+              })
+            }
+            onConnect={(c: Connection) => c.source && c.target && tryConnect(c.source, c.target)}
+            onEdgeClick={(_e, edge) =>
+              commit({
+                ...graph,
+                edges: graph.edges.filter((e) => `${e.from}->${e.to}` !== edge.id),
+              })
+            }
+            deleteKeyCode={null}
+            fitViewOptions={{ padding: 0.25, maxZoom: 1 }}
             fitView
           >
-            <Background />
-            <Controls />
-            <MiniMap />
+            <Background gap={22} />
+            <Controls showInteractive={false} />
           </ReactFlow>
         </div>
 
-        <aside className="d-card grid content-start gap-3 p-3">
-          <h3 className="m-0 text-xs font-bold uppercase tracking-wider">
-            {t('pipelines.params')}
-          </h3>
-          {selectedNode ? (
-            <div className="grid gap-2.5 text-xs">
-              <p className="m-0 font-bold">{selectedSpec?.display_name ?? selectedNode.type}</p>
-              <p className="d-muted m-0 text-[11px]">{selectedSpec?.description}</p>
+        <aside className="pl-card pl-panel">
+          {selected ? (
+            <>
+              <header>
+                <i
+                  className="pl-glyph"
+                  data-group={stepInfo(selected.type).group}
+                  aria-hidden="true"
+                >
+                  {stepInfo(selected.type).glyph}
+                </i>
+                <div>
+                  <h3>{nameOf(selected)}</h3>
+                  <p>{t(`pipelines.steps.${stepKey(selected.type)}.help`)}</p>
+                </div>
+              </header>
               <NodeConfigForm
+                key={selected.id}
                 workspaceId={workspaceId}
-                node={selectedNode}
+                node={selected}
                 nodes={graph.nodes}
                 edges={graph.edges}
-                onChange={updateSelectedConfig}
+                nodeTypes={nodeTypes}
+                onChange={(configJson, type) =>
+                  commit({
+                    ...graph,
+                    nodes: graph.nodes.map((n) =>
+                      n.id === selected.id
+                        ? { ...n, config_json: configJson, type: type ?? n.type }
+                        : n,
+                    ),
+                  })
+                }
               />
-              <label className="grid gap-1 font-semibold">
-                {t('pipelines.connectLabel')}
-                <div className="flex gap-1.5">
-                  <select
-                    value={connectTarget}
-                    onChange={(e) => setConnectTarget(e.target.value)}
-                    className="d-input min-w-0 flex-1 text-xs"
-                  >
-                    <option value="">--</option>
-                    {graph.nodes
-                      .filter((n) => n.id !== selectedNode.id)
-                      .map((n) => (
-                        <option key={n.id} value={n.id}>
-                          {n.id} ({n.type})
-                        </option>
-                      ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!connectTarget}
-                    onClick={() => connectTarget && tryAddEdge(selectedNode.id, connectTarget)}
-                    className="d-btn d-btn-quiet text-xs"
-                  >
-                    +
-                  </button>
-                </div>
-              </label>
+              {!selected.type.startsWith('model.') && graph.nodes.length > 1 ? (
+                <Picker
+                  label={t('pipelines.connectLabel')}
+                  value={graph.edges.find((e) => e.from === selected.id)?.to ?? ''}
+                  options={graph.nodes
+                    .filter((n) => n.id !== selected.id && !isSourceType(n.type))
+                    .map((n) => ({ value: n.id, label: nameOf(n), hint: detailOf(n) }))}
+                  placeholder={t('pipelines.cfg.choose')}
+                  emptyText={t('pipelines.noNext')}
+                  onChange={(to) => tryConnect(selected.id, to)}
+                />
+              ) : null}
               <button
                 type="button"
-                onClick={deleteSelectedNode}
-                className="d-btn d-btn-quiet text-xs"
+                className="pl-link pl-danger"
+                onClick={() => {
+                  commit({
+                    ...graph,
+                    nodes: graph.nodes.filter((n) => n.id !== selected.id),
+                    edges: graph.edges.filter(
+                      (e) => e.from !== selected.id && e.to !== selected.id,
+                    ),
+                  })
+                  setSelectedId(null)
+                }}
               >
                 {t('pipelines.deleteNode')}
               </button>
-            </div>
+            </>
           ) : (
-            <p className="d-muted m-0 text-xs">{t('pipelines.noSelection')}</p>
+            <p className="pl-hint">{t('pipelines.noSelection')}</p>
           )}
-
-          <hr className="my-1 border-[var(--d-line)]" />
-          <div className="grid gap-2 text-xs">
-            <h4 className="m-0 text-xs font-bold uppercase">{t('pipelines.scheduleTitle')}</h4>
-            <select
-              value={cron}
-              onChange={(e) => setCron(e.target.value)}
-              className="d-input text-xs"
-            >
-              <option value="0 * * * *">Every hour</option>
-              <option value="0 6 * * *">Daily at 06:00</option>
-              <option value="0 0 * * *">Daily at midnight</option>
-              <option value="0 6 * * 1">Weekly Monday 06:00</option>
-            </select>
-            <input
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-              aria-label={t('pipelines.timezone')}
-              className="d-input text-xs"
-            />
-            <select
-              value={catchUp}
-              onChange={(e) => setCatchUp(e.target.value)}
-              className="d-input text-xs"
-            >
-              <option value="latest_only">latest_only</option>
-              <option value="none">none</option>
-              <option value="all_within(24h)">all_within(24h)</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => void handleSaveSchedule()}
-              className="d-btn d-btn-quiet text-xs"
-            >
-              {t('pipelines.saveSchedule')}
-            </button>
-          </div>
         </aside>
       </div>
 
       {dryRun.length > 0 ? (
-        <section className="d-card grid gap-2 p-4 text-xs">
-          <h3 className="m-0 text-sm font-bold">{t('pipelines.dryRun')}</h3>
-          <div className="grid gap-1.5 sm:grid-cols-3">
-            {dryRun.map((d) => (
-              <div key={d.node_id} className="rounded-xl border border-[var(--d-line)] p-2.5">
-                <p className="m-0 font-bold">{d.node_id}</p>
-                <p className="d-muted m-0">{d.node_type}</p>
-                <p className="m-0 mt-1 tabular-nums">{d.estimated_rows} rows</p>
-              </div>
-            ))}
-          </div>
+        <section className="pl-card">
+          <h3>{t('pipelines.preview')}</h3>
+          <ol className="pl-preview">
+            {dryRun.map((d) => {
+              const node = graph.nodes.find((n) => n.id === d.node_id)
+              return (
+                <li key={d.node_id}>
+                  <b>{node ? nameOf(node) : d.node_type}</b>
+                  <span>{t('pipelines.rows', { count: d.estimated_rows })}</span>
+                </li>
+              )
+            })}
+          </ol>
         </section>
       ) : null}
+
+      <ScheduleCard
+        schedule={graph.schedule}
+        enabled={scheduleEnabled}
+        busy={busy}
+        onSave={saveSchedule}
+      />
     </div>
   )
 }

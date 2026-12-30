@@ -1,0 +1,79 @@
+namespace agent_access;
+
+pub const ACCESS_TOKEN_SECONDS: i64 = 3600
+pub const REFRESH_TOKEN_DAYS: i64 = 30
+pub const AUTH_CODE_SECONDS: i64 = 300
+pub const MAX_REDIRECT_URIS: u64 = 5
+pub const MAX_REDIRECT_URI_LENGTH: u64 = 512
+pub const MAX_CLIENT_REGISTRATIONS_PER_HOUR: i64 = 200
+pub const SUPPORTED_SCOPES_JSON: str = r#"["sources:read","pipelines:read","pipelines:run","pipelines:edit","data:query"]"#
+
+/// `(host, path)` of an `http://` loopback address, ignoring the port (RFC 8252 section 7.3).
+fn loopback_parts(uri: str) -> Option<(str, str)> {
+    let pieces = std.text.split(uri, "/")
+    if pieces.len() < 3 || pieces[0] != "http:" || pieces[1] != "" { return .None }
+    let authority = pieces[2].clone()
+    let hosts = ["localhost", "127.0.0.1", "[::1]"]
+    for host in hosts {
+        let with_port = "${host}:"
+        let port = if authority.starts_with(with_port) { authority.replace(with_port, "") } else { "" }
+        let port_ok = try { std.text.parse_u64(port)? <= 65535u64 } catch { std.Malformed { .. } => false, std.Overflow => false }
+        if authority == host || port_ok {
+            let path = ""
+            let i: u64 = 0
+            for piece in pieces {
+                if i >= 3 { path = "${path}/${piece}" }
+                i = i + 1
+            }
+            return .Some((host.clone(), path))
+        }
+    }
+    .None
+}
+
+/// Only HTTPS, or HTTP back to the caller's own machine; no fragments, credentials or spaces.
+pub fn is_allowed_redirect_uri(uri: str) -> bool {
+    if uri.len() == 0 || uri.len() > MAX_REDIRECT_URI_LENGTH { return false }
+    for b in std.bytes.of_str(uri) {
+        if b <= 32u8 || b >= 127u8 { return false }
+    }
+    if uri.contains("#") || uri.contains("@") || uri.contains("\\") || uri.contains("\"") { return false }
+    if uri.starts_with("https://") {
+        let host = std.text.split(uri, "/")
+        return host.len() >= 3 && host[2].len() > 0
+    }
+    loopback_parts(uri).is_some()
+}
+
+pub fn redirect_uri_matches(registered: str, requested: str) -> bool {
+    if registered == requested { return true }
+    let .Some(a) = loopback_parts(registered) else { return false }
+    let .Some(b) = loopback_parts(requested) else { return false }
+    is_allowed_redirect_uri(requested) && a.0 == b.0 && a.1 == b.1
+}
+
+/// The S256 code challenge of RFC 7636.
+pub fn pkce_challenge(verifier: str) -> str {
+    std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier))[0..32], std.enc.Base64.UrlNoPad)
+}
+
+pub fn form_encode(value: str) -> str {
+    let out = ""
+    std.enc.push_percent_bytes(mut out, std.bytes.of_str(value)[..], std.enc.PercentSet.Component)
+    out
+}
+
+/// One value of a query string or `application/x-www-form-urlencoded` body; empty when absent.
+pub fn form_value(form: str, key: str) -> str {
+    let prefix = "${key}="
+    for pair in std.text.split(form, "&") {
+        if pair.starts_with(prefix) {
+            let raw = std.text.strip_prefix(pair, prefix) catch { std.NotFound => continue }
+            let decoded = try {
+                Option.Some(std.text.from_utf8_lossy(std.enc.percent_decode_form_bytes(std.bytes.of_str(raw)[..])?[..]))
+            } catch { std.Malformed { .. } => .None }
+            return decoded ?? ""
+        }
+    }
+    ""
+}

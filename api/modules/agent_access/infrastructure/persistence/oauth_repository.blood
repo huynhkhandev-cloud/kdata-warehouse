@@ -1,0 +1,85 @@
+namespace agent_access;
+
+@derive(sql.Row)
+pub struct OauthClientRow {
+    pub id: str,
+    pub name: str,
+    /// Newline-separated; validated addresses cannot contain whitespace.
+    pub redirect_uris: str,
+}
+
+@derive(sql.Row)
+pub struct OauthGrantRow {
+    pub id: str,
+    pub client_id: str,
+    pub workspace_id: str,
+    pub user_id: str,
+    pub redirect_uri: str,
+    pub code_challenge: str,
+    pub scopes_csv: str,
+    pub approval_mode: bool,
+    pub token_id: str,
+}
+
+pub fn insert_oauth_client(id: str, name: str, redirect_uris: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO agent_access.oauth_clients (id, name, redirect_uris) VALUES ($id, $name, $redirect_uris)".exec()?
+}
+
+pub fn count_recent_oauth_clients() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM agent_access.oauth_clients WHERE created_at >= now() - interval '1 hour'".scalar<i64>()?
+}
+
+pub fn find_oauth_client(id: str) -> Option<OauthClientRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, redirect_uris FROM agent_access.oauth_clients WHERE id = $id".query_opt<OauthClientRow>()?
+}
+
+pub fn insert_oauth_grant(
+    id: str,
+    client_id: str,
+    workspace_id: str,
+    user_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    scopes_csv: str,
+    approval_mode: bool,
+    code_hash: str,
+    code_seconds: i64,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO agent_access.oauth_grants (id, client_id, workspace_id, user_id, redirect_uri, code_challenge, scopes_csv, approval_mode, code_hash, code_expires_at) VALUES ($id, $client_id, $workspace_id, $user_id, $redirect_uri, $code_challenge, $scopes_csv, $approval_mode, $code_hash, now() + make_interval(secs => $code_seconds::double precision))".exec()?
+}
+
+/// Spends the code: only the first caller within its lifetime gets the grant.
+pub fn consume_oauth_code(code_hash: str) -> Option<OauthGrantRow> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE agent_access.oauth_grants SET code_used_at = now() WHERE code_hash = $code_hash AND code_used_at IS NULL AND code_expires_at > now() RETURNING id, client_id, workspace_id, user_id, redirect_uri, code_challenge, scopes_csv, approval_mode, token_id".query_opt<OauthGrantRow>()?
+}
+
+/// Swaps in the next refresh token; the spent one is remembered so a replay can be detected.
+pub fn rotate_oauth_refresh(client_id: str, old_hash: str, new_hash: str, days: i64) -> Option<OauthGrantRow> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE agent_access.oauth_grants g SET previous_refresh_hash = g.refresh_hash, refresh_hash = $new_hash, refresh_expires_at = now() + make_interval(days => $days::integer) FROM agent_access.tokens t WHERE g.refresh_hash = $old_hash AND g.client_id = $client_id AND g.refresh_expires_at > now() AND t.id = g.token_id AND t.revoked_at IS NULL RETURNING g.id, g.client_id, g.workspace_id, g.user_id, g.redirect_uri, g.code_challenge, g.scopes_csv, g.approval_mode, g.token_id".query_opt<OauthGrantRow>()?
+}
+
+pub fn set_oauth_grant_token(grant_id: str, token_id: str, refresh_hash: str, days: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE agent_access.oauth_grants SET token_id = $token_id, refresh_hash = $refresh_hash, refresh_expires_at = now() + make_interval(days => $days::integer) WHERE id = $grant_id".exec()?
+}
+
+pub fn insert_oauth_access_token(
+    id: str,
+    workspace_id: str,
+    owner_id: str,
+    name: str,
+    token_hash: str,
+    scopes_csv: str,
+    approval_mode: bool,
+    seconds: i64,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO agent_access.tokens (id, workspace_id, owner_id, name, token_hash, scopes_csv, approval_mode, expires_at) VALUES ($id, $workspace_id, $owner_id, $name, $token_hash, $scopes_csv, $approval_mode, now() + make_interval(secs => $seconds::double precision))".exec()?
+}
+
+pub fn replace_access_token(token_id: str, token_hash: str, seconds: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE agent_access.tokens SET token_hash = $token_hash, expires_at = now() + make_interval(secs => $seconds::double precision) WHERE id = $token_id AND revoked_at IS NULL".exec()?
+}
+
+/// Ends the connection behind a spent code or refresh token that was presented again.
+pub fn revoke_replayed_grant(code_hash: str, refresh_hash: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE agent_access.tokens SET revoked_at = now() WHERE revoked_at IS NULL AND id IN (SELECT token_id FROM agent_access.oauth_grants WHERE (code_hash = $code_hash AND code_used_at IS NOT NULL) OR previous_refresh_hash = $refresh_hash)".exec()?
+}

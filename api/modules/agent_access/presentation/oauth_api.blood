@@ -1,0 +1,123 @@
+namespace agent_access;
+
+/// Address clients use to reach this API. Set it in production; it is never taken from request headers.
+const PUBLIC_URL_ENV: str = "KDATA_PUBLIC_URL"
+const DEFAULT_PUBLIC_URL: str = "http://localhost:8080"
+/// Address of the web app that hosts the consent screen.
+const APP_URL_ENV: str = "KDATA_APP_URL"
+const DEFAULT_APP_URL: str = "http://localhost:5173"
+
+pub const ROUTE_MCP_SHARED: u32 = 1650u32
+pub const ROUTE_RESOURCE_METADATA: u32 = 1651u32
+pub const ROUTE_RESOURCE_METADATA_MCP: u32 = 1652u32
+pub const ROUTE_RESOURCE_METADATA_WORKSPACE: u32 = 1653u32
+pub const ROUTE_SERVER_METADATA: u32 = 1654u32
+pub const ROUTE_OAUTH_REGISTER: u32 = 1655u32
+pub const ROUTE_OAUTH_AUTHORIZE: u32 = 1656u32
+pub const ROUTE_OAUTH_TOKEN: u32 = 1657u32
+pub const ROUTE_CONSENT_INFO: u32 = 1658u32
+pub const ROUTE_CONSENT_APPROVE: u32 = 1659u32
+
+@derive(std.Json)
+pub struct ConsentInfoBody { pub client_name: str }
+
+@derive(std.Json)
+pub struct ConsentResultBody { pub redirect_url: str }
+
+pub fn register_oauth_server_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/mcp", ROUTE_MCP_SHARED)?
+    b.add(.Get, "/.well-known/oauth-protected-resource", ROUTE_RESOURCE_METADATA)?
+    b.add(.Get, "/.well-known/oauth-protected-resource/mcp", ROUTE_RESOURCE_METADATA_MCP)?
+    b.add(.Get, "/.well-known/oauth-protected-resource/v1/workspaces/{id}/mcp", ROUTE_RESOURCE_METADATA_WORKSPACE)?
+    b.add(.Get, "/.well-known/oauth-authorization-server", ROUTE_SERVER_METADATA)?
+    b.add(.Post, "/oauth/register", ROUTE_OAUTH_REGISTER)?
+    b.add(.Get, "/oauth/authorize", ROUTE_OAUTH_AUTHORIZE)?
+    b.add(.Post, "/oauth/token", ROUTE_OAUTH_TOKEN)?
+    b.add(.Get, "/v1/oauth/consent", ROUTE_CONSENT_INFO)?
+    b.add(.Post, "/v1/oauth/consent", ROUTE_CONSENT_APPROVE)?
+}
+
+fn configured_url(env: str, fallback: str) -> str needs { std.sys.Env } {
+    let value = std.sys.Env.var(env) ?? ""
+    if value.len() == 0 { return fallback.clone() }
+    std.text.strip_suffix(value, "/") catch { std.NotFound => value.clone() }
+}
+
+fn json_text(reply: McpReply) -> http.Response {
+    http.Response.text(reply.status, reply.body.clone()).with_content_type("application/json").with_header("cache-control", "no-store")
+}
+
+fn resource_metadata(public_url: str, resource_path: str) -> http.Response {
+    json_text(McpReply { status: 200u16, body: "{\"resource\":${std.json.encode("${public_url}${resource_path}")},\"authorization_servers\":[${std.json.encode(public_url)}],\"scopes_supported\":${SUPPORTED_SCOPES_JSON},\"bearer_methods_supported\":[\"header\"],\"resource_name\":\"KData Warehouse\"}" })
+}
+
+fn server_metadata(public_url: str) -> http.Response {
+    json_text(McpReply { status: 200u16, body: "{\"issuer\":${std.json.encode(public_url)},\"authorization_endpoint\":${std.json.encode("${public_url}/oauth/authorize")},\"token_endpoint\":${std.json.encode("${public_url}/oauth/token")},\"registration_endpoint\":${std.json.encode("${public_url}/oauth/register")},\"scopes_supported\":${SUPPORTED_SCOPES_JSON},\"response_types_supported\":[\"code\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"code_challenge_methods_supported\":[\"S256\"],\"token_endpoint_auth_methods_supported\":[\"none\"]}" })
+}
+
+/// A 401 from MCP has to say where to sign in, or the client cannot start the login.
+pub fn mcp_auth_challenge(move response: http.Response, resource_path: str) -> http.Response needs { std.sys.Env } {
+    let public_url = configured_url(PUBLIC_URL_ENV, DEFAULT_PUBLIC_URL)
+    response.with_header("www-authenticate", "Bearer resource_metadata=\"${public_url}/.well-known/oauth-protected-resource${resource_path}\"")
+}
+
+fn client_refusal(e: AgentError) -> http.Response {
+    match e {
+        AgentError.Storage => http.Response.error_json(503u16, "temporarily_unavailable", "Try again later."),
+        _ => http.Response.error_json(400u16, "invalid_request", "Unknown client or redirect address."),
+    }
+}
+
+/// Checks the request, then hands the browser to the consent screen. Never redirects to an unknown address.
+fn authorize_redirect(req: http.Request) -> http.Response needs { sql.Db, std.sys.Env } {
+    let query = std.text.from_utf8_lossy(req.query())
+    let client_id = form_value(query, "client_id")
+    let redirect_uri = form_value(query, "redirect_uri")
+    let challenge = form_value(query, "code_challenge")
+    let _ = describe_oauth_client(client_id, redirect_uri) catch { e => return client_refusal(e) }
+    if form_value(query, "response_type") != "code" || form_value(query, "code_challenge_method") != "S256" || challenge.len() != 43 {
+        return http.Response.error_json(400u16, "invalid_request", "Use response_type=code with an S256 code_challenge.")
+    }
+    let app_url = configured_url(APP_URL_ENV, DEFAULT_APP_URL)
+    let target = "${app_url}/connect?client_id=${form_encode(client_id)}&redirect_uri=${form_encode(redirect_uri)}&code_challenge=${form_encode(challenge)}&state=${form_encode(form_value(query, "state"))}"
+    http.Response.status(302u16).with_header("location", target)
+}
+
+fn handle_oauth_server_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Env } {
+    let public_url = configured_url(PUBLIC_URL_ENV, DEFAULT_PUBLIC_URL)
+    match req.route_id() {
+        ROUTE_MCP_SHARED => {
+            let body = std.text.from_utf8_lossy(req.body_bytes())
+            let res = try { handle_mcp_rpc("", extract_bearer_token(req), body)? } catch {
+                e => {
+                    if e == AgentError.Unauthenticated { return mcp_auth_challenge(error_response(e), "/mcp") }
+                    return error_response(e)
+                },
+            }
+            mcp_response(res)
+        },
+        ROUTE_RESOURCE_METADATA => resource_metadata(public_url, "/mcp"),
+        ROUTE_RESOURCE_METADATA_MCP => resource_metadata(public_url, "/mcp"),
+        ROUTE_RESOURCE_METADATA_WORKSPACE => {
+            let .Some(workspace_id) = req.param(0) else { return error_response(AgentError.NotFound) }
+            resource_metadata(public_url, "/v1/workspaces/${form_encode(workspace_id)}/mcp")
+        },
+        ROUTE_SERVER_METADATA => server_metadata(public_url),
+        ROUTE_OAUTH_REGISTER => json_text(register_oauth_client(std.text.from_utf8_lossy(req.body_bytes()))),
+        ROUTE_OAUTH_AUTHORIZE => authorize_redirect(req),
+        ROUTE_OAUTH_TOKEN => json_text(exchange_oauth_token(std.text.from_utf8_lossy(req.body_bytes()))),
+        ROUTE_CONSENT_INFO => {
+            let _ = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+            let query = std.text.from_utf8_lossy(req.query())
+            let name = try { describe_oauth_client(form_value(query, "client_id"), form_value(query, "redirect_uri"))? } catch { e => return error_response(e) }
+            http.Response.json(200u16, ConsentInfoBody { client_name: name })
+        },
+        ROUTE_CONSENT_APPROVE => {
+            let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+            let body = try { req.json<ConsentBody>()? } catch { http.Answered { answer } => return answer }
+            let url = try { approve_authorization(caller.user_id, body)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, ConsentResultBody { redirect_url: url })
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

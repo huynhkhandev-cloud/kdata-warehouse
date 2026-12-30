@@ -5,85 +5,64 @@ import { listCatalogSources } from '../../sources/services/sources.service.ts'
 import { keys } from '../../../lib/query/keys.ts'
 import {
   AGG_FNS,
-  MODEL_KINDS,
   measures,
   parseConfig,
   str,
   strList,
   tableColumns,
-  upstreamColumns,
   withConfig,
-  type AggFn,
   type Measure,
 } from '../lib/node-config.ts'
-import type { GraphEdge, GraphNode } from '../types/pipeline.types.ts'
+import { inputColumns, isSourceType, safeName, sourceChoice, sourceTable } from '../lib/steps.ts'
+import type { GraphEdge, GraphNode, NodeTypeSpec } from '../types/pipeline.types.ts'
+import { Picker, type PickerOption } from './picker.tsx'
 
 interface NodeConfigFormProps {
   readonly workspaceId: string
   readonly node: GraphNode
   readonly nodes: readonly GraphNode[]
   readonly edges: readonly GraphEdge[]
-  readonly onChange: (configJson: string) => void
+  readonly nodeTypes: readonly NodeTypeSpec[]
+  /** `type` is set when the chosen table also decides the kind of source step. */
+  readonly onChange: (configJson: string, type?: string) => void
 }
 
-const MODEL_TYPE: Record<string, string> = {
-  dim: 'model.dim',
-  fact: 'model.fact',
-  mart: 'model.mart',
-}
+const FILTER_OPS = ['eq', 'ne', 'gt', 'lt', 'not_null'] as const
+const CAST_TYPES = ['text', 'integer', 'bigint', 'decimal', 'boolean', 'timestamp'] as const
 
-interface PickProps {
-  readonly label: string
-  readonly value: string
-  readonly options: readonly { value: string; label: string }[]
-  readonly onChange: (v: string) => void
-}
+const asOptions = (items: readonly string[]): PickerOption[] =>
+  items.map((v) => ({ value: v, label: v }))
 
-function Pick({ label, value, options, onChange }: PickProps) {
-  return (
-    <label className="grid gap-1 font-semibold">
-      {label}
-      <select value={value} onChange={(e) => onChange(e.target.value)} className="d-input text-xs">
-        <option value="">--</option>
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  )
-}
-
-const asOptions = (items: readonly string[]) => items.map((v) => ({ value: v, label: v }))
-
-interface ColumnChecksProps {
+interface ColumnChipsProps {
   readonly label: string
   readonly columns: readonly string[]
   readonly selected: readonly string[]
   readonly onChange: (next: string[]) => void
 }
 
-function ColumnChecks({ label, columns, selected, onChange }: ColumnChecksProps) {
+function ColumnChips({ label, columns, selected, onChange }: ColumnChipsProps) {
   const { t } = useTranslation()
   return (
-    <fieldset className="m-0 grid gap-1 border-0 p-0">
-      <legend className="mb-1 p-0 font-semibold">{label}</legend>
+    <fieldset className="pl-field">
+      <legend>{label}</legend>
       {columns.length === 0 ? (
-        <p className="d-muted m-0 text-[11px]">{t('pipelines.cfg.noColumns')}</p>
+        <p className="pl-hint">{t('pipelines.cfg.noColumns')}</p>
       ) : (
-        columns.map((c) => (
-          <label key={c} className="flex items-center gap-2 text-[11px]">
-            <input
-              type="checkbox"
-              checked={selected.includes(c)}
-              onChange={(e) =>
-                onChange(e.target.checked ? [...selected, c] : selected.filter((x) => x !== c))
+        <div className="pl-chips">
+          {columns.map((c) => (
+            <button
+              key={c}
+              type="button"
+              className="pl-chip"
+              aria-pressed={selected.includes(c)}
+              onClick={() =>
+                onChange(selected.includes(c) ? selected.filter((x) => x !== c) : [...selected, c])
               }
-            />
-            {c}
-          </label>
-        ))
+            >
+              {c}
+            </button>
+          ))}
+        </div>
       )}
     </fieldset>
   )
@@ -94,6 +73,7 @@ export default function NodeConfigForm({
   node,
   nodes,
   edges,
+  nodeTypes,
   onChange,
 }: NodeConfigFormProps) {
   const { t } = useTranslation()
@@ -104,171 +84,212 @@ export default function NodeConfigForm({
   const sourcesQuery = useQuery({
     queryKey: keys.sources(workspaceId),
     queryFn: () => listCatalogSources(workspaceId, 100, 0),
-    enabled: node.type.startsWith('source.'),
+    enabled: isSourceType(node.type),
   })
   const tables = tablesQuery.data ?? []
+  const sources = sourcesQuery.data ?? []
   const cfg = parseConfig(node.config_json)
   const patch = (p: Record<string, unknown>) => onChange(withConfig(cfg, p))
-  const upCols = upstreamColumns(node.id, nodes, edges, tables)
+  const columns = inputColumns(node.id, nodes, edges, tables)
 
-  if (node.type.startsWith('source.')) {
-    const sources = (sourcesQuery.data ?? []).map((s) => ({ value: s.id, label: s.name }))
-    return (
-      <Pick
-        label={t('pipelines.cfg.source')}
-        value={str(cfg, 'source_id')}
-        options={sources}
-        onChange={(v) => patch({ source_id: v })}
-      />
-    )
-  }
-
-  if (node.type === 'transform.join') {
-    const right = tables.find((x) => x.table_name === str(cfg, 'with_table'))
-    return (
-      <>
-        <Pick
-          label={t('pipelines.cfg.withTable')}
-          value={str(cfg, 'with_table')}
-          options={tables.map((x) => ({
-            value: x.table_name,
-            label: `${x.display_name || x.table_name} · ${x.layer}`,
-          }))}
-          onChange={(v) => patch({ with_table: v, right_key: '' })}
-        />
-        <Pick
-          label={t('pipelines.cfg.leftKey')}
-          value={str(cfg, 'left_key')}
-          options={asOptions(upCols)}
-          onChange={(v) => patch({ left_key: v })}
-        />
-        <Pick
-          label={t('pipelines.cfg.rightKey')}
-          value={str(cfg, 'right_key')}
-          options={asOptions(tableColumns(right))}
-          onChange={(v) => patch({ right_key: v })}
-        />
-        <Pick
-          label={t('pipelines.cfg.joinType')}
-          value={str(cfg, 'join_type') || 'inner'}
-          options={[
-            { value: 'inner', label: t('pipelines.cfg.joinInner') },
-            { value: 'left', label: t('pipelines.cfg.joinLeft') },
-          ]}
-          onChange={(v) => patch({ join_type: v })}
-        />
-      </>
-    )
-  }
-
-  if (node.type === 'transform.aggregate') {
-    const list = measures(cfg)
-    const setMeasure = (i: number, m: Partial<Measure>) =>
-      patch({ measures: list.map((x, j) => (j === i ? { ...x, ...m } : x)) })
-    return (
-      <>
-        <ColumnChecks
-          label={t('pipelines.cfg.groupBy')}
-          columns={upCols}
-          selected={strList(cfg, 'group_by')}
-          onChange={(next) => patch({ group_by: next })}
-        />
-        <div className="grid gap-1.5">
-          <p className="m-0 font-semibold">{t('pipelines.cfg.measures')}</p>
-          {list.map((m, i) => (
-            <div key={i} className="grid grid-cols-[1fr_1fr] gap-1">
-              <select
-                aria-label={t('pipelines.cfg.fn')}
-                value={m.fn}
-                onChange={(e) => setMeasure(i, { fn: e.target.value as AggFn })}
-                className="d-input text-xs"
-              >
-                {AGG_FNS.map((f) => (
-                  <option key={f} value={f}>
-                    {t(`pipelines.cfg.fns.${f}`)}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label={t('pipelines.cfg.column')}
-                value={m.column}
-                onChange={(e) => setMeasure(i, { column: e.target.value })}
-                className="d-input text-xs"
-              >
-                <option value="">--</option>
-                {upCols.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <input
-                aria-label={t('pipelines.cfg.resultName')}
-                placeholder={t('pipelines.cfg.resultName')}
-                value={m.as}
-                onChange={(e) => setMeasure(i, { as: e.target.value })}
-                className="d-input col-span-2 text-xs"
-              />
-            </div>
-          ))}
-          <button
-            type="button"
-            className="d-btn d-btn-quiet text-xs"
-            onClick={() => patch({ measures: [...list, { column: '', fn: 'sum', as: '' }] })}
-          >
-            {t('pipelines.cfg.addMeasure')}
-          </button>
-        </div>
-      </>
-    )
-  }
-
-  if (node.type in MODEL_TYPE_REVERSE) {
-    const kind = MODEL_TYPE_REVERSE[node.type]
-    return (
-      <>
-        <label className="grid gap-1 font-semibold">
-          {t('pipelines.cfg.outputName')}
-          <input
-            value={str(cfg, 'name')}
-            onChange={(e) => patch({ name: e.target.value })}
-            className="d-input text-xs"
-          />
-        </label>
-        <p className="d-muted m-0 text-[11px]">{t(`pipelines.cfg.kinds.${kind}`)}</p>
-        {kind !== 'mart' ? (
-          <ColumnChecks
-            label={t('pipelines.cfg.keys')}
-            columns={upCols}
-            selected={strList(cfg, 'keys')}
-            onChange={(next) => patch({ keys: next })}
-          />
-        ) : null}
-        {kind === 'fact' ? (
-          <Pick
-            label={t('pipelines.cfg.grain')}
-            value={str(cfg, 'grain')}
-            options={asOptions(upCols)}
-            onChange={(v) => patch({ grain: v })}
-          />
-        ) : null}
-      </>
-    )
-  }
-
-  return (
-    <label className="grid gap-1 font-semibold">
-      JSON config
-      <textarea
-        rows={5}
-        value={node.config_json}
-        onChange={(e) => onChange(e.target.value)}
-        className="d-input font-mono text-[11px]"
+  const pick = (label: string, key: string, options: readonly PickerOption[]) => (
+    <Picker
+      label={label}
+      value={str(cfg, key)}
+      options={options}
+      placeholder={t('pipelines.cfg.choose')}
+      emptyText={t('pipelines.cfg.noColumns')}
+      onChange={(v) => patch({ [key]: v })}
+    />
+  )
+  const text = (label: string, key: string, clean: (v: string) => string = (v) => v) => (
+    <label className="pl-field">
+      <span>{label}</span>
+      <input
+        className="pl-input"
+        value={str(cfg, key)}
+        onChange={(e) => patch({ [key]: clean(e.target.value) })}
       />
     </label>
   )
-}
 
-const MODEL_TYPE_REVERSE: Record<string, (typeof MODEL_KINDS)[number]> = Object.fromEntries(
-  MODEL_KINDS.map((k) => [MODEL_TYPE[k], k]),
-)
+  if (isSourceType(node.type)) {
+    const loaded = tables.filter((x) => x.layer === 'bronze' && x.origin_kind === 'source')
+    const options = loaded.map((x) => ({
+      value: x.table_name,
+      label: x.display_name || x.table_name,
+      hint: sources.find((s) => s.id === x.origin_id)?.name,
+    }))
+    return (
+      <>
+        <Picker
+          label={t('pipelines.cfg.table')}
+          value={str(cfg, 'source_id') ? (sourceTable(node, tables)?.table_name ?? '') : ''}
+          options={options}
+          placeholder={t('pipelines.cfg.choose')}
+          emptyText={t('pipelines.cfg.noTables')}
+          onChange={(name) => {
+            const table = loaded.find((x) => x.table_name === name)
+            if (!table) return
+            const kind = sources.find((s) => s.id === table.origin_id)?.kind ?? 'postgres'
+            const next = sourceChoice(table, kind, nodeTypes)
+            onChange(next.configJson, next.type)
+          }}
+        />
+        {tablesQuery.isSuccess && options.length === 0 ? (
+          <p className="pl-hint">{t('pipelines.cfg.noTables')}</p>
+        ) : null}
+      </>
+    )
+  }
+
+  switch (node.type) {
+    case 'transform.filter':
+      return (
+        <>
+          {pick(t('pipelines.cfg.column'), 'column', asOptions(columns))}
+          {pick(
+            t('pipelines.cfg.condition'),
+            'op',
+            FILTER_OPS.map((op) => ({ value: op, label: t(`pipelines.cfg.ops.${op}`) })),
+          )}
+          {str(cfg, 'op') !== 'not_null' ? text(t('pipelines.cfg.value'), 'value') : null}
+        </>
+      )
+    case 'transform.dedupe':
+      return (
+        <ColumnChips
+          label={t('pipelines.cfg.dedupeKeys')}
+          columns={columns}
+          selected={strList(cfg, 'keys')}
+          onChange={(keys) => patch({ keys })}
+        />
+      )
+    case 'transform.rename':
+      return (
+        <>
+          {pick(t('pipelines.cfg.column'), 'from', asOptions(columns))}
+          {text(t('pipelines.cfg.newName'), 'to', safeName)}
+        </>
+      )
+    case 'transform.cast':
+      return (
+        <>
+          {pick(t('pipelines.cfg.column'), 'column', asOptions(columns))}
+          {pick(
+            t('pipelines.cfg.toType'),
+            'to_type',
+            CAST_TYPES.map((ty) => ({ value: ty, label: t(`pipelines.cfg.types.${ty}`) })),
+          )}
+        </>
+      )
+    case 'quality.not_null':
+      return pick(t('pipelines.cfg.column'), 'column', asOptions(columns))
+    case 'transform.join': {
+      const right = tables.find((x) => x.table_name === str(cfg, 'with_table'))
+      return (
+        <>
+          <Picker
+            label={t('pipelines.cfg.withTable')}
+            value={str(cfg, 'with_table')}
+            options={tables.map((x) => ({
+              value: x.table_name,
+              label: x.display_name || x.table_name,
+              hint: t(`pipelines.cfg.stage.${x.layer}`),
+            }))}
+            placeholder={t('pipelines.cfg.choose')}
+            emptyText={t('pipelines.cfg.noTables')}
+            onChange={(v) => patch({ with_table: v, right_key: '' })}
+          />
+          {pick(t('pipelines.cfg.leftKey'), 'left_key', asOptions(columns))}
+          {pick(t('pipelines.cfg.rightKey'), 'right_key', asOptions(tableColumns(right)))}
+          <Picker
+            label={t('pipelines.cfg.joinType')}
+            value={str(cfg, 'join_type') || 'inner'}
+            options={[
+              { value: 'inner', label: t('pipelines.cfg.joinInner') },
+              { value: 'left', label: t('pipelines.cfg.joinLeft') },
+            ]}
+            placeholder={t('pipelines.cfg.choose')}
+            emptyText=""
+            onChange={(v) => patch({ join_type: v })}
+          />
+        </>
+      )
+    }
+    case 'transform.aggregate': {
+      const list = measures(cfg)
+      const setMeasure = (i: number, m: Partial<Measure>) =>
+        patch({ measures: list.map((x, j) => (j === i ? { ...x, ...m } : x)) })
+      return (
+        <>
+          <ColumnChips
+            label={t('pipelines.cfg.groupBy')}
+            columns={columns}
+            selected={strList(cfg, 'group_by')}
+            onChange={(group_by) => patch({ group_by })}
+          />
+          <div className="pl-field">
+            <span>{t('pipelines.cfg.measures')}</span>
+            {list.map((m, i) => (
+              <div key={i} className="pl-measure">
+                <Picker
+                  label={t('pipelines.cfg.fn')}
+                  value={m.fn}
+                  options={AGG_FNS.map((f) => ({ value: f, label: t(`pipelines.cfg.fns.${f}`) }))}
+                  placeholder={t('pipelines.cfg.choose')}
+                  emptyText=""
+                  onChange={(v) => setMeasure(i, { fn: v as Measure['fn'] })}
+                />
+                <Picker
+                  label={t('pipelines.cfg.column')}
+                  value={m.column}
+                  options={asOptions(columns)}
+                  placeholder={t('pipelines.cfg.choose')}
+                  emptyText={t('pipelines.cfg.noColumns')}
+                  onChange={(column) => setMeasure(i, { column })}
+                />
+                <button
+                  type="button"
+                  className="pl-link"
+                  onClick={() => patch({ measures: list.filter((_, j) => j !== i) })}
+                >
+                  {t('pipelines.cfg.removeMeasure')}
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="pl-btn"
+              onClick={() => patch({ measures: [...list, { column: '', fn: 'sum', as: '' }] })}
+            >
+              {t('pipelines.cfg.addMeasure')}
+            </button>
+          </div>
+        </>
+      )
+    }
+    case 'model.dim':
+    case 'model.fact':
+    case 'model.mart': {
+      const kind = node.type.slice('model.'.length)
+      return (
+        <>
+          <p className="pl-hint">{t(`pipelines.cfg.kinds.${kind}`)}</p>
+          {text(t('pipelines.cfg.outputName'), 'name', safeName)}
+          {kind !== 'mart' ? (
+            <ColumnChips
+              label={t('pipelines.cfg.keys')}
+              columns={columns}
+              selected={strList(cfg, 'keys')}
+              onChange={(keys) => patch({ keys })}
+            />
+          ) : null}
+          {kind === 'fact' ? pick(t('pipelines.cfg.grain'), 'grain', asOptions(columns)) : null}
+        </>
+      )
+    }
+    default:
+      return <p className="pl-hint">{t('pipelines.cfg.noSettings')}</p>
+  }
+}

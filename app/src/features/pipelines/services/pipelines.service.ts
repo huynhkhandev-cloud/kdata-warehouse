@@ -28,10 +28,20 @@ export const readPipelineDraft = (workspaceId: string, pipelineId: string) =>
     `/v1/workspaces/${workspaceId}/pipelines/${pipelineId}/draft`,
   )
 
+/** The server reads positions as whole numbers; dragging leaves fractions. */
+const serializeGraph = (graph: PipelineGraph): string =>
+  JSON.stringify({
+    ...graph,
+    nodes: graph.nodes.map((n) => ({
+      ...n,
+      position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+    })),
+  })
+
 export const savePipelineDraft = (workspaceId: string, pipelineId: string, graph: PipelineGraph) =>
   apiFetch<void>(`/v1/workspaces/${workspaceId}/pipelines/${pipelineId}/draft`, {
     method: 'PUT',
-    json: { graph_json: JSON.stringify(graph) },
+    json: { graph_json: serializeGraph(graph) },
   })
 
 export const validatePipelineDraft = (
@@ -43,7 +53,7 @@ export const validatePipelineDraft = (
     `/v1/workspaces/${workspaceId}/pipelines/${pipelineId}/validate`,
     {
       method: 'POST',
-      json: { graph_json: graph ? JSON.stringify(graph) : '' },
+      json: { graph_json: graph ? serializeGraph(graph) : '' },
     },
   )
 
@@ -61,6 +71,7 @@ export const dryRunPipeline = (workspaceId: string, pipelineId: string) =>
 export const startGraphRun = (workspaceId: string, pipelineId: string) =>
   apiFetch<{ id: string }>(`/v1/workspaces/${workspaceId}/pipelines/${pipelineId}/graph-runs`, {
     method: 'POST',
+    headers: { 'idempotency-key': crypto.randomUUID() },
   })
 
 export const listPipelineRuns = (workspaceId: string, pipelineId: string) =>

@@ -22,6 +22,9 @@ pub struct UpdateSourceBody { pub name: str, pub endpoint: str }
 pub struct RotateSecretBody { pub secret: str }
 
 @derive(std.Json)
+pub struct ConnectionBody { pub name: str, pub config_json: str = "", pub secret: str = "" }
+
+@derive(std.Json)
 pub struct ImportRequestBody { pub dataset_id: str }
 
 @derive(std.Json)
@@ -110,6 +113,9 @@ pub const ROUTE_SOURCE_OPTIONS: u32 = 516u32
 pub const ROUTE_SAVE_OBJECT_MAPPING: u32 = 517u32
 pub const ROUTE_LIST_OBJECT_MAPPINGS: u32 = 518u32
 pub const ROUTE_CONFIRM_OBJECT: u32 = 519u32
+pub const ROUTE_REMOVE_OBJECT: u32 = 520u32
+pub const ROUTE_UPDATE_CONNECTION: u32 = 521u32
+pub const ROUTE_DELETE_SOURCE: u32 = 522u32
 
 @derive(std.Json)
 pub struct OptionsRequestBody { pub field: str, pub config_json: str = "" }
@@ -143,6 +149,9 @@ pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.Route
     b.add(.Put, "/v1/workspaces/{id}/data-sources/{source}/objects", ROUTE_SAVE_OBJECT_MAPPING)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/objects", ROUTE_LIST_OBJECT_MAPPINGS)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/objects/{object}/confirm", ROUTE_CONFIRM_OBJECT)?
+    b.add(.Delete, "/v1/workspaces/{id}/data-sources/{source}/objects/{object}", ROUTE_REMOVE_OBJECT)?
+    b.add(.Put, "/v1/workspaces/{id}/data-sources/{source}/connection", ROUTE_UPDATE_CONNECTION)?
+    b.add(.Delete, "/v1/workspaces/{id}/data-sources/{source}/permanent", ROUTE_DELETE_SOURCE)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/land-bronze", ROUTE_LAND_BRONZE)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_REQUEST_IMPORT)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_LIST_IMPORTS)?
@@ -158,7 +167,7 @@ fn error_response(e: DataSourceError) -> http.Response {
     http.Response.error_json(data_source_http_status(e), "data_source_error", "data source request failed")
 }
 
-pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.Response needs { sql.Db, std.sys.Random } {
+pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } {
     if req.route_id() == ROUTE_LIST_CONNECTORS {
         return http.Response.json(200u16, ConnectorCatalogBody { connectors: list_catalog_connectors() })
     }
@@ -211,21 +220,21 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
         ROUTE_LAND_BRONZE => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
             let body = try { req.json<LandBronzeRequestBody>()? } catch { http.Answered { answer } => return answer }
-            let res = provide { StubConnectorDriver } {
+            let res = provide { LiveConnectorDriver } {
                 try { land_source_bronze(master_key, workspace_id, caller.user_id, source_id, body.object_id, body.table_name, body.strategy, body.watermark)? } catch { e => return error_response(e) }
             }
             http.Response.json(200u16, res)
         },
         ROUTE_TEST_SOURCE => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
-            let (ok, message) = provide { StubConnectorDriver } {
+            let (ok, message) = provide { LiveConnectorDriver } {
                 try { test_connector_source(master_key, workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
             }
             http.Response.json(200u16, TestSourceResultBody { ok: ok, message: message })
         },
         ROUTE_DISCOVER_SOURCE => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
-            let objects = provide { StubConnectorDriver } {
+            let objects = provide { LiveConnectorDriver } {
                 try { discover_connector_source(master_key, workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
             }
             http.Response.json(200u16, DiscoverBody { objects: objects })
@@ -233,7 +242,7 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
         ROUTE_PREVIEW_SOURCE => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
             let body = try { req.json<PreviewRequestBody>()? } catch { http.Answered { answer } => return answer }
-            let res = provide { StubConnectorDriver } {
+            let res = provide { LiveConnectorDriver } {
                 try { preview_connector_source(master_key, workspace_id, caller.user_id, source_id, body.object_id, body.limit)? } catch { e => return error_response(e) }
             }
             http.Response.json(200u16, res)
@@ -241,7 +250,7 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
         ROUTE_SOURCE_OPTIONS => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
             let body = try { req.json<OptionsRequestBody>()? } catch { http.Answered { answer } => return answer }
-            let opts = provide { StubConnectorDriver } {
+            let opts = provide { LiveConnectorDriver } {
                 try { list_source_options(master_key, workspace_id, caller.user_id, source_id, body.field, body.config_json)? } catch { e => return error_response(e) }
             }
             http.Response.json(200u16, OptionsBody { options: opts })
@@ -262,10 +271,16 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
         ROUTE_CONFIRM_OBJECT => {
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
             let .Some(object_id) = req.param(2) else { return error_response(DataSourceError.NotFound) }
-            let res = provide { StubConnectorDriver } {
+            let res = provide { LiveConnectorDriver } {
                 try { confirm_source_object(master_key, workspace_id, caller.user_id, source_id, object_id)? } catch { e => return error_response(e) }
             }
             http.Response.json(200u16, res)
+        },
+        ROUTE_REMOVE_OBJECT => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let .Some(object_id) = req.param(2) else { return error_response(DataSourceError.NotFound) }
+            try { remove_source_object(workspace_id, caller.user_id, source_id, object_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
         },
         ROUTE_REGISTER_SOURCE => {
             let body = try { req.json<RegisterSourceBody>()? } catch { http.Answered { answer } => return answer }
@@ -307,6 +322,17 @@ pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.R
             let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
             let body = try { req.json<UpdateSourceBody>()? } catch { http.Answered { answer } => return answer }
             try { update_data_source(workspace_id, caller.user_id, source_id, body.name, body.endpoint)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_UPDATE_CONNECTION => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let body = try { req.json<ConnectionBody>()? } catch { http.Answered { answer } => return answer }
+            try { update_connector_source(master_key, workspace_id, caller.user_id, source_id, body.name, body.config_json, body.secret)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_DELETE_SOURCE => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            try { delete_connector_source(workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
             http.Response.no_content()
         },
         ROUTE_ROTATE_SECRET => {

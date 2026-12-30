@@ -1,0 +1,146 @@
+namespace agent_access;
+
+@derive(std.Json)
+pub struct ClientRegistrationBody {
+    pub redirect_uris: Vec<str>,
+    pub client_name: str = "MCP client",
+}
+
+@derive(std.Json)
+pub struct ConsentBody {
+    pub client_id: str,
+    pub redirect_uri: str,
+    pub code_challenge: str,
+    pub state: str = "",
+    pub workspace_id: str,
+    pub scopes: Vec<str>,
+    pub approval_mode: bool = true,
+}
+
+fn oauth_error(status: u16, code: str, description: str) -> McpReply {
+    McpReply { status: status, body: "{\"error\":\"${code}\",\"error_description\":${std.json.encode(description)}}" }
+}
+
+fn unavailable(e: sql.Error) -> McpReply {
+    let advice = match e {
+        sql.Error.Busy => "The server is busy. Try again.",
+        _ => "Try again later.",
+    }
+    oauth_error(503u16, "temporarily_unavailable", advice)
+}
+
+fn grant_refusal(e: AgentError) -> McpReply {
+    match e {
+        AgentError.Storage => oauth_error(503u16, "temporarily_unavailable", "Try again later."),
+        _ => oauth_error(400u16, "invalid_grant", "Sign in again."),
+    }
+}
+
+/// Dynamic client registration (RFC 7591) for public clients; anyone may call it.
+pub fn register_oauth_client(body_json: str) -> McpReply needs { sql.Db, std.sys.Random } {
+    let body = try { std.json.decode<ClientRegistrationBody>(body_json)? } catch { std.json.Bad { .. } => return oauth_error(400u16, "invalid_client_metadata", "Expected redirect_uris.") }
+    if body.redirect_uris.len() == 0 || body.redirect_uris.len() > MAX_REDIRECT_URIS {
+        return oauth_error(400u16, "invalid_redirect_uri", "Send between 1 and 5 redirect_uris.")
+    }
+    for uri in body.redirect_uris {
+        if !is_allowed_redirect_uri(uri) {
+            return oauth_error(400u16, "invalid_redirect_uri", "Redirect addresses must be https or local http.")
+        }
+    }
+    let name = body.client_name.trim()
+    if name.len() == 0 || name.len() > 120 { return oauth_error(400u16, "invalid_client_metadata", "client_name must be 1 to 120 characters.") }
+    let recent = try { count_recent_oauth_clients()? } catch { e => return unavailable(e) }
+    if recent >= MAX_CLIENT_REGISTRATIONS_PER_HOUR { return oauth_error(429u16, "temporarily_unavailable", "Too many registrations; try again later.") }
+    let id = try { kernel.new_identifier()? } catch { std.os.Errno { .. } => return oauth_error(500u16, "server_error", "Could not register.") }
+    let uris = ""
+    let listed = ""
+    for uri in body.redirect_uris {
+        uris = if uris.len() == 0 { uri.clone() } else { "${uris}\n${uri}" }
+        listed = if listed.len() == 0 { std.json.encode(uri) } else { "${listed},${std.json.encode(uri)}" }
+    }
+    try { insert_oauth_client(id, name, uris)? } catch { e => return unavailable(e) }
+    McpReply { status: 201u16, body: "{\"client_id\":\"${id}\",\"client_name\":${std.json.encode(name)},\"redirect_uris\":[${listed}],\"token_endpoint_auth_method\":\"none\",\"grant_types\":[\"authorization_code\",\"refresh_token\"],\"response_types\":[\"code\"]}" }
+}
+
+/// The client's display name, only when `redirect_uri` is one it registered.
+pub fn describe_oauth_client(client_id: str, redirect_uri: str) -> str needs { sql.Db } fails { AgentError } {
+    let .Some(client) = find_oauth_client(client_id) catch { _ => fail AgentError.Storage } else { fail AgentError.NotFound }
+    for registered in std.text.split(client.redirect_uris, "\n") {
+        if redirect_uri_matches(registered, redirect_uri) { return client.name.clone() }
+    }
+    fail AgentError.InvalidRequest
+}
+
+/// A signed-in workspace admin allows the client in. Returns the address to send the browser to.
+pub fn approve_authorization(user_id: str, request: ConsentBody) -> str needs { sql.Db, std.sys.Random } fails { AgentError } {
+    authorize_admin(request.workspace_id, user_id)?
+    require_mcp_entitlement(request.workspace_id)?
+    let _ = describe_oauth_client(request.client_id, request.redirect_uri)?
+    if request.code_challenge.len() != 43 { fail AgentError.InvalidRequest }
+    if request.scopes.len() == 0 { fail AgentError.InvalidRequest }
+    let csv = ""
+    for scope in request.scopes {
+        if !is_valid_scope(scope) { fail AgentError.InvalidRequest }
+        csv = if csv.len() == 0 { scope.clone() } else { "${csv},${scope}" }
+    }
+    let id = kernel.new_identifier() catch { _ => fail AgentError.Internal }
+    let code = kernel.new_secret_token() catch { _ => fail AgentError.Internal }
+    insert_oauth_grant(id, request.client_id, request.workspace_id, user_id, request.redirect_uri, request.code_challenge, csv, request.approval_mode, hash_agent_token(code), AUTH_CODE_SECONDS) catch { _ => fail AgentError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: user_id.clone(), workspace_id: request.workspace_id.clone(), action: "agent_oauth.consent", target: request.client_id.clone(), detail: csv.clone() }) catch { _ => fail AgentError.Storage }
+    let join = if request.redirect_uri.contains("?") { "&" } else { "?" }
+    let state = if request.state.len() == 0 { "" } else { "&state=${form_encode(request.state)}" }
+    "${request.redirect_uri}${join}code=${form_encode(code)}${state}"
+}
+
+fn token_reply(access: str, refresh: str, scopes_csv: str) -> McpReply {
+    let scope = scopes_csv.replace(",", " ")
+    McpReply { status: 200u16, body: "{\"access_token\":\"${access}\",\"token_type\":\"Bearer\",\"expires_in\":${ACCESS_TOKEN_SECONDS},\"refresh_token\":\"${refresh}\",\"scope\":\"${scope}\"}" }
+}
+
+fn issue_from_code(form: str) -> McpReply needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let code_hash = hash_agent_token(form_value(form, "code"))
+    let .Some(grant) = consume_oauth_code(code_hash)? else {
+        revoke_replayed_grant(code_hash, "")?
+        return oauth_error(400u16, "invalid_grant", "The code is unknown, expired or already used.")
+    }
+    let proven = pkce_challenge(form_value(form, "code_verifier")) == grant.code_challenge
+    if !proven || grant.client_id != form_value(form, "client_id") || grant.redirect_uri != form_value(form, "redirect_uri") {
+        return oauth_error(400u16, "invalid_grant", "The code does not belong to this request.")
+    }
+    let .Some(client) = find_oauth_client(grant.client_id)? else { return oauth_error(400u16, "invalid_client", "Unknown client.") }
+    let token_id = kernel.new_identifier()?
+    let access = "kd_ag_${kernel.new_secret_token()?}"
+    let refresh = "kd_rt_${kernel.new_secret_token()?}"
+    insert_oauth_access_token(token_id, grant.workspace_id, grant.user_id, client.name, hash_agent_token(access), grant.scopes_csv, grant.approval_mode, ACCESS_TOKEN_SECONDS)?
+    set_oauth_grant_token(grant.id, token_id, hash_agent_token(refresh), REFRESH_TOKEN_DAYS)?
+    token_reply(access, refresh, grant.scopes_csv)
+}
+
+fn issue_from_refresh(form: str) -> McpReply needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let old_hash = hash_agent_token(form_value(form, "refresh_token"))
+    let access = "kd_ag_${kernel.new_secret_token()?}"
+    let refresh = "kd_rt_${kernel.new_secret_token()?}"
+    let .Some(grant) = rotate_oauth_refresh(form_value(form, "client_id"), old_hash, hash_agent_token(refresh), REFRESH_TOKEN_DAYS)? else {
+        revoke_replayed_grant("", old_hash)?
+        return oauth_error(400u16, "invalid_grant", "Sign in again.")
+    }
+    // Someone who lost the admin role keeps no standing access.
+    let _ = authorize_admin(grant.workspace_id, grant.user_id) catch { e => return grant_refusal(e) }
+    replace_access_token(grant.token_id, hash_agent_token(access), ACCESS_TOKEN_SECONDS)?
+    token_reply(access, refresh, grant.scopes_csv)
+}
+
+/// The token endpoint: an authorization code with PKCE, or a rotating refresh token.
+pub fn exchange_oauth_token(form: str) -> McpReply needs { sql.Db, std.sys.Random } {
+    let out = try {
+        match form_value(form, "grant_type") {
+            "authorization_code" => issue_from_code(form)?,
+            "refresh_token" => issue_from_refresh(form)?,
+            _ => oauth_error(400u16, "unsupported_grant_type", "Use authorization_code or refresh_token."),
+        }
+    } catch {
+        std.os.Errno { .. } => oauth_error(503u16, "temporarily_unavailable", "Try again later."),
+        e => unavailable(e),
+    }
+    out
+}

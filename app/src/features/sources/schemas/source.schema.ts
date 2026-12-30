@@ -13,7 +13,11 @@ export type PostgresFormValues = z.infer<typeof postgresConfigSchema>
 
 /** Parses a `postgres://user:pass@host:port/db?sslmode=...` connection string into form fields. */
 export function parsePostgresUrl(raw: string): Partial<PostgresFormValues> | null {
-  const trimmed = raw.trim()
+  // Providers often hand out the link wrapped, as `psql '...'` or `DATABASE_URL="..."`.
+  const trimmed = raw
+    .trim()
+    .replace(/^(psql\s+|[A-Z_]+=)/, '')
+    .replace(/^(['"])(.*)\1$/, '$2')
   if (!/^postgres(ql)?:\/\//i.test(trimmed)) return null
   try {
     const u = new URL(trimmed)

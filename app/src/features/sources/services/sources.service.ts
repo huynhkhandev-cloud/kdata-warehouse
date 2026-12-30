@@ -7,6 +7,7 @@ import type {
   ConnectorSpec,
   DiscoveredObject,
   PreviewResult,
+  SavedObject,
   TestSourceResult,
 } from '../types/source.types.ts'
 
@@ -59,8 +60,35 @@ export const previewSource = (
     json: { object_id: objectId, limit },
   })
 
+export const listObjectMappings = (workspaceId: string, sourceId: string) =>
+  apiFetch<{ objects: { object: SavedObject }[] }>(
+    `/v1/workspaces/${workspaceId}/data-sources/${sourceId}/objects`,
+  ).then((r) => r.objects.map((o) => o.object))
+
+export const removeObject = (workspaceId: string, sourceId: string, objectId: string) =>
+  apiFetch<void>(
+    `/v1/workspaces/${workspaceId}/data-sources/${sourceId}/objects/${encodeURIComponent(objectId)}`,
+    { method: 'DELETE' },
+  )
+
 export const disableSource = (workspaceId: string, sourceId: string) =>
   apiFetch<void>(`/v1/workspaces/${workspaceId}/data-sources/${sourceId}`, {
+    method: 'DELETE',
+  })
+
+/** `config_json` and `secret` go together, and only when the connection itself changes. */
+export const updateSource = (
+  workspaceId: string,
+  sourceId: string,
+  body: { readonly name: string; readonly config_json?: string; readonly secret?: string },
+) =>
+  apiFetch<void>(`/v1/workspaces/${workspaceId}/data-sources/${sourceId}/connection`, {
+    method: 'PUT',
+    json: body,
+  })
+
+export const deleteSource = (workspaceId: string, sourceId: string) =>
+  apiFetch<void>(`/v1/workspaces/${workspaceId}/data-sources/${sourceId}/permanent`, {
     method: 'DELETE',
   })
 

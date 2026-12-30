@@ -1,0 +1,138 @@
+namespace agent_access;
+
+const VERIFIER: str = "dBjftJeZ4CVP-mB92K27uhbUJU1gZ-r_wW1gJSTK3tn0jHwN"
+const REDIRECT: str = "http://localhost:53123/callback"
+
+fn challenge() -> str { pkce_challenge(VERIFIER) }
+
+fn consent(client_id: str, ws: str, redirect_uri: str) -> ConsentBody {
+    ConsentBody {
+        client_id: client_id.clone(),
+        redirect_uri: redirect_uri.clone(),
+        code_challenge: challenge(),
+        state: "st 1&x",
+        workspace_id: ws.clone(),
+        scopes: ["sources:read", "pipelines:read"],
+        approval_mode: true,
+    }
+}
+
+fn code_of(redirect_url: str) -> str {
+    let parts = std.text.split(redirect_url, "?")
+    form_value(parts[parts.len() - 1].clone(), "code")
+}
+
+fn code_form(client_id: str, code: str, redirect_uri: str, verifier: str) -> str {
+    "grant_type=authorization_code&client_id=${client_id}&code=${code}&redirect_uri=${form_encode(redirect_uri)}&code_verifier=${verifier}"
+}
+
+fn refresh_form(client_id: str, refresh: str) -> str {
+    "grant_type=refresh_token&client_id=${client_id}&refresh_token=${refresh}"
+}
+
+fn ping(token: str) -> Option<AgentError> needs { sql.Db, std.sys.Random } {
+    let out = try {
+        let _ = handle_mcp_rpc("", token, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")?
+        .None
+    } catch { e => .Some(e) }
+    out
+}
+
+test "OAuth rules: redirect addresses and PKCE" {
+    assert is_allowed_redirect_uri("http://localhost:3000/callback")
+    assert is_allowed_redirect_uri("http://127.0.0.1/cb")
+    assert is_allowed_redirect_uri("http://[::1]:9/cb")
+    assert is_allowed_redirect_uri("https://claude.ai/api/mcp/auth_callback")
+    assert !is_allowed_redirect_uri("http://evil.example/cb")
+    assert !is_allowed_redirect_uri("http://localhost.evil.example/cb")
+    assert !is_allowed_redirect_uri("http://localhost:1@evil.example/cb")
+    assert !is_allowed_redirect_uri("https://a.example/cb#x")
+    assert !is_allowed_redirect_uri("javascript:alert(1)")
+    assert redirect_uri_matches("http://localhost:3000/callback", "http://localhost:4111/callback")
+    assert !redirect_uri_matches("http://localhost:3000/callback", "http://localhost:3000/other")
+    assert !redirect_uri_matches("https://a.example/cb", "https://a.example:444/cb")
+    // RFC 7636 appendix B.
+    assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "OAuth: register, consent, exchange, rotate and revoke" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "OauthWS", "oauth-${tag}")?
+
+            let bad = register_oauth_client(r#"{"redirect_uris":["http://evil.example/cb"]}"#)
+            assert bad.status == 400u16
+            let made = register_oauth_client(r#"{"client_name":"Claude Code","redirect_uris":["http://localhost:1234/callback"],"grant_types":["authorization_code"]}"#)
+            assert made.status == 201u16
+            let client_id = text_field(made.body, "client_id")
+            assert client_id.len() > 0
+            assert describe_oauth_client(client_id, REDIRECT)? == "Claude Code"
+
+            // Consent needs a workspace admin and a plan that includes MCP.
+            let gated = try {
+                let _ = approve_authorization(owner, consent(client_id, ws, REDIRECT))?
+                AgentError.Internal
+            } catch { e => e }
+            assert gated == AgentError.PlanGated
+            enable_mcp_plan(ws, tag)?
+            let stranger = try {
+                let _ = approve_authorization("stranger-${tag}", consent(client_id, ws, REDIRECT))?
+                AgentError.Internal
+            } catch { e => e }
+            assert stranger != AgentError.Internal
+            let foreign = try {
+                let _ = approve_authorization(owner, consent(client_id, ws, "http://localhost:53123/elsewhere"))?
+                AgentError.Internal
+            } catch { e => e }
+            assert foreign == AgentError.InvalidRequest
+
+            let back = approve_authorization(owner, consent(client_id, ws, REDIRECT))?
+            assert back.starts_with("${REDIRECT}?code=")
+            assert back.contains("&state=st%201%26x")
+
+            let wrong = exchange_oauth_token(code_form(client_id, code_of(back), REDIRECT, "x-${VERIFIER}"))
+            assert wrong.status == 400u16
+            assert text_field(wrong.body, "error") == "invalid_grant"
+
+            let second = approve_authorization(owner, consent(client_id, ws, REDIRECT))?
+            let good = exchange_oauth_token(code_form(client_id, code_of(second), REDIRECT, VERIFIER))
+            assert good.status == 200u16
+            let access = text_field(good.body, "access_token")
+            let refresh = text_field(good.body, "refresh_token")
+            assert ping(access) == .None
+
+            let renewed = exchange_oauth_token(refresh_form(client_id, refresh))
+            assert renewed.status == 200u16
+            let access2 = text_field(renewed.body, "access_token")
+            let refresh2 = text_field(renewed.body, "refresh_token")
+            assert ping(access) == .Some(AgentError.Unauthenticated)
+            assert ping(access2) == .None
+            // One connection stays one entry in the token list across renewals.
+            assert list_workspace_tokens(ws)?.len() == 1
+
+            // Replaying a spent refresh token ends the whole connection.
+            assert exchange_oauth_token(refresh_form(client_id, refresh)).status == 400u16
+            assert ping(access2) == .Some(AgentError.Unauthenticated)
+            assert exchange_oauth_token(refresh_form(client_id, refresh2)).status == 400u16
+
+            // Replaying a spent code ends the connection it created.
+            let third = approve_authorization(owner, consent(client_id, ws, REDIRECT))?
+            let form = code_form(client_id, code_of(third), REDIRECT, VERIFIER)
+            let first_use = exchange_oauth_token(form)
+            assert first_use.status == 200u16
+            assert exchange_oauth_token(form).status == 400u16
+            assert ping(text_field(first_use.body, "access_token")) == .Some(AgentError.Unauthenticated)
+
+            // Revoking in the web UI also stops renewal.
+            let fourth = approve_authorization(owner, consent(client_id, ws, REDIRECT))?
+            let live = exchange_oauth_token(code_form(client_id, code_of(fourth), REDIRECT, VERIFIER))
+            for row in list_workspace_tokens(ws)? {
+                if !row.is_revoked { revoke_agent_token(ws, owner, row.id)? }
+            }
+            assert exchange_oauth_token(refresh_form(client_id, text_field(live.body, "refresh_token"))).status == 400u16
+        }
+    }
+}
