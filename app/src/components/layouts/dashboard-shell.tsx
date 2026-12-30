@@ -4,7 +4,9 @@ import type UseAnimations from 'react-useanimations'
 import { useTranslation } from 'react-i18next'
 import { Navigate, NavLink, Outlet, useLocation } from 'react-router'
 import barChart from 'react-useanimations/lib/barChart'
+import cpu from 'react-useanimations/lib/cpu'
 import database from 'react-useanimations/lib/database'
+import gitMerge from 'react-useanimations/lib/gitMerge'
 import home from 'react-useanimations/lib/home'
 import layers from 'react-useanimations/lib/layers'
 import layout from 'react-useanimations/lib/layout'
@@ -41,6 +43,7 @@ const GROUPS: readonly { readonly label: string; readonly items: readonly NavIte
     items: [
       { to: '/app', end: true, icon: home, label: 'shell.overview' },
       { to: '/app/sources', end: false, icon: layers, label: 'sources.nav' },
+      { to: '/app/pipelines', end: false, icon: gitMerge, label: 'pipelines.nav' },
       { to: '/app/datasets', end: false, icon: database, label: 'workspaces.tabs.datasets' },
       { to: '/app/metrics', end: false, icon: barChart, label: 'workspaces.tabs.metrics' },
       { to: '/app/dashboards', end: false, icon: layout, label: 'workspaces.tabs.dashboards' },
@@ -50,6 +53,7 @@ const GROUPS: readonly { readonly label: string; readonly items: readonly NavIte
     label: 'shell.groupAdmin',
     items: [
       { to: '/app/members', end: false, icon: users, label: 'workspaces.tabs.members' },
+      { to: '/app/agent-access', end: false, icon: cpu, label: 'agentAccess.nav' },
       { to: '/app/usage', end: false, icon: pieChart, label: 'workspaces.tabs.usage' },
     ],
   },

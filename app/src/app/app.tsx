@@ -25,7 +25,9 @@ import {
   VerifyEmailPage,
   safeReturnTo,
 } from '../features/auth/index.ts'
+import { AgentAccessPage } from '../features/agent-access/index.ts'
 import { LandingPage } from '../features/landing/index.ts'
+import { PipelinesPage } from '../features/pipelines/index.ts'
 import { SourcesPage } from '../features/sources/index.ts'
 import {
   DashboardsPage,
@@ -162,10 +164,12 @@ export function App() {
                 >
                   <Route index element={<OverviewPage />} />
                   <Route path="sources" element={<SourcesPage />} />
+                  <Route path="pipelines" element={<PipelinesPage />} />
                   <Route path="datasets" element={<DatasetsPage />} />
                   <Route path="metrics" element={<MetricsPage />} />
                   <Route path="dashboards" element={<DashboardsPage />} />
                   <Route path="members" element={<MembersPage />} />
+                  <Route path="agent-access" element={<AgentAccessPage />} />
                   <Route path="usage" element={<UsagePage />} />
                 </Route>
                 <Route path="*" element={<Navigate to="/" replace />} />
