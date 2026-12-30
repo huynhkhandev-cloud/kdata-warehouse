@@ -4,3 +4,10 @@ package-lock.json
 api
 docs
 .husky
+.claude
+.repo-pattern
+.repo-pattern-runtime
+.mcp.json
+.gstack
+.playwright-mcp
+.impeccable
