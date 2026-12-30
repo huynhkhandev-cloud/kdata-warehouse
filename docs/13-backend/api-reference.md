@@ -233,6 +233,17 @@ Bodies and query structs:
 | PUT | `/v1/workspaces/{id}/pipelines/{pipeline}` | 609 |
 | POST | `/v1/workspaces/{id}/runs/{run}/cancel` | 610 |
 | GET | `/v1/workspaces/{id}/runs/{run}/events` | 611 |
+| GET | `/v1/pipelines/node-types` | 612 |
+| PUT | `/v1/workspaces/{id}/pipelines/{pipeline}/draft` | 613 |
+| GET | `/v1/workspaces/{id}/pipelines/{pipeline}/draft` | 614 |
+| POST | `/v1/workspaces/{id}/pipelines/{pipeline}/validate` | 615 |
+| POST | `/v1/workspaces/{id}/pipelines/{pipeline}/publish` | 616 |
+| POST | `/v1/workspaces/{id}/pipelines/{pipeline}/dry-run` | 617 |
+| GET | `/v1/workspaces/{id}/pipelines/{pipeline}/versions` | 618 |
+| PUT | `/v1/workspaces/{id}/pipelines/{pipeline}/cron-schedule` | 619 |
+| POST | `/v1/workspaces/{id}/pipelines/{pipeline}/webhook` | 620 |
+| GET | `/v1/workspaces/{id}/runs/{run}/nodes` | 621 |
+| POST | `/v1/workspaces/{id}/pipelines/{pipeline}/graph-runs` | 622 |
 
 Bodies and query structs:
 

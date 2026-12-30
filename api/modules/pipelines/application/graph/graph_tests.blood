@@ -1,0 +1,129 @@
+namespace pipelines;
+
+fn sample_valid_graph() -> PipelineGraph {
+    PipelineGraph {
+        nodes: [
+            GraphNode { id: "n1", r#type: "source.google_sheets", config_json: r#"{"source_id":"s1","tab":"Orders","output_columns":["order_id","amount"]}"#, position: GraphPosition { x: 0, y: 0 } },
+            GraphNode { id: "n2", r#type: "transform.dedupe", config_json: r#"{"keys":["order_id"],"required_columns":["order_id"]}"#, position: GraphPosition { x: 260, y: 0 } },
+            GraphNode { id: "n3", r#type: "model.table", config_json: r#"{"name":"fact_orders"}"#, position: GraphPosition { x: 520, y: 0 } },
+        ],
+        edges: [
+            GraphEdge { from: "n1", to: "n2" },
+            GraphEdge { from: "n2", to: "n3" },
+        ],
+        schedule: GraphSchedule { cron: "0 6 * * *", timezone: "Asia/Ho_Chi_Minh", catch_up: "latest_only", max_concurrency: 1, timeout_seconds: 300 },
+    }
+}
+
+test "node type registry and graph validation catch cycles, stubs, layer violations, schema mismatches, and bad SQL" {
+    assert list_node_types().len() >= 18
+    assert validate_pipeline_graph(sample_valid_graph()).len() == 0
+
+    // Cycle detection
+    let cyclic = PipelineGraph {
+        nodes: [
+            GraphNode { id: "a", r#type: "transform.rename", config_json: "{}", position: GraphPosition { x: 0, y: 0 } },
+            GraphNode { id: "b", r#type: "transform.filter", config_json: "{}", position: GraphPosition { x: 100, y: 0 } },
+        ],
+        edges: [GraphEdge { from: "a", to: "b" }, GraphEdge { from: "b", to: "a" }],
+        schedule: GraphSchedule {},
+    }
+    let c_issues = validate_pipeline_graph(cyclic)
+    let has_cycle = for i in c_issues { if i.code == "cycle_detected" { break true } } else { false }
+    assert has_cycle
+
+    // Unsupported stub nodes rejected cleanly
+    let stubbed = PipelineGraph {
+        nodes: [GraphNode { id: "br", r#type: "control.branch", config_json: "{}", position: GraphPosition { x: 0, y: 0 } }],
+        edges: [],
+        schedule: GraphSchedule {},
+    }
+    let s_issues = validate_pipeline_graph(stubbed)
+    let has_stub = for i in s_issues { if i.code == "unsupported_node_type" { break true } } else { false }
+    assert has_stub
+
+    // One-way layer rule: golds -> bronzes rejected
+    let back = PipelineGraph {
+        nodes: [
+            GraphNode { id: "g", r#type: "model.table", config_json: "{}", position: GraphPosition { x: 0, y: 0 } },
+            GraphNode { id: "b", r#type: "source.dataset", config_json: "{}", position: GraphPosition { x: 200, y: 0 } },
+        ],
+        edges: [GraphEdge { from: "g", to: "b" }],
+        schedule: GraphSchedule {},
+    }
+    let l_issues = validate_pipeline_graph(back)
+    let has_layer = for i in l_issues { if i.code == "layer_order_violation" { break true } } else { false }
+    assert has_layer
+
+    // Schema mismatch names failing column
+    let mismatch = PipelineGraph {
+        nodes: [
+            GraphNode { id: "n1", r#type: "source.dataset", config_json: r#"{"output_columns":["id"]}"#, position: GraphPosition { x: 0, y: 0 } },
+            GraphNode { id: "n2", r#type: "transform.dedupe", config_json: r#"{"required_columns":["customer_email"]}"#, position: GraphPosition { x: 200, y: 0 } },
+        ],
+        edges: [GraphEdge { from: "n1", to: "n2" }],
+        schedule: GraphSchedule {},
+    }
+    let m_issues = validate_pipeline_graph(mismatch)
+    let has_col = for i in m_issues { if i.code == "schema_mismatch" && i.message.contains("customer_email") { break true } } else { false }
+    assert has_col
+
+    // Forbidden SQL rejected via ADR-040 validator
+    let bad_sql = PipelineGraph {
+        nodes: [GraphNode { id: "s", r#type: "transform.sql", config_json: r#"{"query":"SELECT * FROM pg_catalog.pg_class"}"#, position: GraphPosition { x: 0, y: 0 } }],
+        edges: [],
+        schedule: GraphSchedule {},
+    }
+    let q_issues = validate_pipeline_graph(bad_sql)
+    let has_sql = for i in q_issues { if i.code == "forbidden_sql" { break true } } else { false }
+    assert has_sql
+
+    // Friendly cron presets & catch-up policies
+    let .Some(cron) = resolve_schedule_cron("daily_06") else { assert false; return }
+    assert cron == "0 6 * * *"
+    assert is_valid_catch_up_policy("latest_only")
+    assert is_valid_catch_up_policy("all_within(24h)")
+    assert !is_valid_catch_up_policy("forever")
+}
+
+test "graph draft -> validate -> publish -> dry-run -> graph-run -> cron -> webhook on real PG" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "GraphWS", "gws-${tag}")?
+            let p = create_pipeline(ws, owner, "orders_dag", "src_1")?
+
+            let g_json = std.json.encode(sample_valid_graph())
+            save_pipeline_draft(ws, owner, p, g_json)?
+            let issues = validate_pipeline_draft(ws, owner, p, "")?
+            assert issues.len() == 0
+
+            let v1 = publish_pipeline_version(ws, owner, p)?
+            let v2 = publish_pipeline_version(ws, owner, p)?
+            assert v1 == 1 && v2 == 2
+
+            let preview = dry_run_pipeline(ws, owner, p)?
+            assert preview.len() == 3
+            assert preview[0].node_id == "n1"
+            assert preview[2].node_id == "n3"
+
+            let run_id = execute_graph_run(ws, owner, p, "idem-graph-${tag}")?
+            let nodes = list_run_node_rows(ws, run_id)?
+            assert nodes.len() == 3
+
+            let cron = set_cron_schedule(ws, owner, p, "daily_06", "Asia/Ho_Chi_Minh", "latest_only", 1, 300, true)?
+            assert cron == "0 6 * * *"
+
+            let raw_wh = rotate_webhook_token(ws, owner, p)?
+            let .Some(stored_hash) = find_webhook_token_hash(ws, p)? else { assert false; return }
+            assert stored_hash != raw_wh
+            assert stored_hash.len() == 64
+
+            // Cross-tenant outsider cannot read draft.
+            let denied = try { let _ = read_pipeline_draft(ws, "outsider", p)?; PipelineError.Internal } catch { e => e }
+            assert denied == PipelineError.NotFound
+        }
+    }
+}

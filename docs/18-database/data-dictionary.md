@@ -55,6 +55,10 @@
 | `pipelines.schedules` | pipeline_id (pk), workspace_id, set_by, interval_seconds, next_run_at, enabled | interval 300 seconds to 31,536,000 (one year); partial index on due schedules |
 | `pipelines.runs` | id (pk), pipeline_id → pipelines, workspace_id, state, reservation_id, idempotency_key, created_at, finished_at, failure_reason, rows_copied | state `queued`, `running`, `succeeded`, `failed`, `cancelled`; (workspace_id, idempotency_key) unique |
 | `pipelines.run_events` | seq (pk, identity), run_id, workspace_id, message, occurred_at | message at most 200 characters; index on (run_id, seq) |
+| `pipelines.drafts` | pipeline_id (pk) → pipelines, workspace_id, graph_json, updated_by, updated_at | ADR-041 editable DAG document; migrated from existing `copy_steps` |
+| `pipelines.versions` | pipeline_id → pipelines, version_number, workspace_id, graph_json, published_by, published_at | pk (pipeline_id, version_number); immutable published graph versions |
+| `pipelines.run_nodes` | run_id → runs, node_id, workspace_id, state, rows_out, message, started_at, finished_at | pk (run_id, node_id); per-node execution status and row counts |
+| `pipelines.webhook_triggers` | pipeline_id (pk) → pipelines, workspace_id, token_hash, enabled, created_at | SHA-256 hashed webhook secret token |
 
 ## email and AI
 

@@ -49,7 +49,64 @@ pub const ROUTE_DELETE_PIPELINE: u32 = 607u32
 pub const ROUTE_READ_PIPELINE: u32 = 608u32
 pub const ROUTE_RENAME_PIPELINE: u32 = 609u32
 pub const ROUTE_CANCEL_RUN: u32 = 610u32
+@derive(std.Json)
+pub struct NodeTypeListBody { pub node_types: Vec<NodeTypeSpec> }
+
+@derive(std.Json)
+pub struct DraftBody { pub graph_json: str }
+
+@derive(std.Json)
+pub struct DraftDetailBody { pub pipeline_id: str, pub graph_json: str, pub updated_by: str, pub updated_at: str }
+
+@derive(std.Json)
+pub struct ValidationResultBody { pub valid: bool, pub issues: Vec<ValidationIssue> }
+
+@derive(std.Json)
+pub struct PublishedVersionBody { pub version: i64 }
+
+@derive(std.Json)
+pub struct VersionLineBody { pub version_number: i64, pub graph_json: str, pub published_by: str, pub published_at: str }
+
+@derive(std.Json)
+pub struct VersionListBody { pub versions: Vec<VersionLineBody> }
+
+@derive(std.Json)
+pub struct DryRunBody { pub nodes: Vec<NodeDryRunPreview> }
+
+@derive(std.Json)
+pub struct CronScheduleBody {
+    pub cron: str,
+    pub timezone: str = "UTC",
+    pub catch_up: str = "latest_only",
+    pub max_concurrency: i64 = 1,
+    pub timeout_seconds: i64 = 300,
+    pub enabled: bool = true,
+}
+
+@derive(std.Json)
+pub struct CronScheduleResultBody { pub cron: str, pub timezone: str, pub catch_up: str }
+
+@derive(std.Json)
+pub struct WebhookTokenBody { pub token: str }
+
+@derive(std.Json)
+pub struct RunNodeLineBody { pub node_id: str, pub state: str, pub rows_out: i64, pub message: str }
+
+@derive(std.Json)
+pub struct RunNodesBody { pub nodes: Vec<RunNodeLineBody> }
+
 pub const ROUTE_RUN_EVENTS: u32 = 611u32
+pub const ROUTE_LIST_NODE_TYPES: u32 = 612u32
+pub const ROUTE_SAVE_DRAFT: u32 = 613u32
+pub const ROUTE_READ_DRAFT: u32 = 614u32
+pub const ROUTE_VALIDATE_DRAFT: u32 = 615u32
+pub const ROUTE_PUBLISH_VERSION: u32 = 616u32
+pub const ROUTE_DRY_RUN: u32 = 617u32
+pub const ROUTE_LIST_VERSIONS: u32 = 618u32
+pub const ROUTE_SET_CRON_SCHEDULE: u32 = 619u32
+pub const ROUTE_ROTATE_WEBHOOK: u32 = 620u32
+pub const ROUTE_RUN_NODES: u32 = 621u32
+pub const ROUTE_START_GRAPH_RUN: u32 = 622u32
 
 @derive(std.Json)
 pub struct RunEventLine { pub message: str, pub occurred_at: str }
@@ -58,15 +115,26 @@ pub struct RunEventLine { pub message: str, pub occurred_at: str }
 pub struct RunEventsBody { pub events: Vec<RunEventLine> }
 
 pub fn register_pipeline_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/pipelines/node-types", ROUTE_LIST_NODE_TYPES)?
     b.add(.Post, "/v1/workspaces/{id}/pipelines", ROUTE_CREATE_PIPELINE)?
     b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_START_RUN)?
+    b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/graph-runs", ROUTE_START_GRAPH_RUN)?
+    b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/draft", ROUTE_SAVE_DRAFT)?
+    b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}/draft", ROUTE_READ_DRAFT)?
+    b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/validate", ROUTE_VALIDATE_DRAFT)?
+    b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/publish", ROUTE_PUBLISH_VERSION)?
+    b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/dry-run", ROUTE_DRY_RUN)?
+    b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}/versions", ROUTE_LIST_VERSIONS)?
     b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/copy-step", ROUTE_SET_COPY_STEP)?
     b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/schedule", ROUTE_SET_SCHEDULE)?
+    b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}/cron-schedule", ROUTE_SET_CRON_SCHEDULE)?
+    b.add(.Post, "/v1/workspaces/{id}/pipelines/{pipeline}/webhook", ROUTE_ROTATE_WEBHOOK)?
     b.add(.Get, "/v1/workspaces/{id}/pipelines", ROUTE_LIST_PIPELINES)?
     b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}/runs", ROUTE_LIST_RUNS)?
     b.add(.Get, "/v1/workspaces/{id}/runs/{run}", ROUTE_READ_RUN)?
     b.add(.Post, "/v1/workspaces/{id}/runs/{run}/cancel", ROUTE_CANCEL_RUN)?
     b.add(.Get, "/v1/workspaces/{id}/runs/{run}/events", ROUTE_RUN_EVENTS)?
+    b.add(.Get, "/v1/workspaces/{id}/runs/{run}/nodes", ROUTE_RUN_NODES)?
     b.add(.Delete, "/v1/workspaces/{id}/pipelines/{pipeline}", ROUTE_DELETE_PIPELINE)?
     b.add(.Get, "/v1/workspaces/{id}/pipelines/{pipeline}", ROUTE_READ_PIPELINE)?
     b.add(.Put, "/v1/workspaces/{id}/pipelines/{pipeline}", ROUTE_RENAME_PIPELINE)?
@@ -80,9 +148,73 @@ fn error_response(e: PipelineError) -> http.Response {
 
 /// Starting a run requires an `Idempotency-Key` header so client retries never start two runs.
 pub fn handle_pipeline_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    if req.route_id() == ROUTE_LIST_NODE_TYPES {
+        return http.Response.json(200u16, NodeTypeListBody { node_types: list_node_types() })
+    }
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let .Some(workspace_id) = req.param(0) else { return error_response(PipelineError.NotFound) }
     match req.route_id() {
+        ROUTE_SAVE_DRAFT => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let body = try { req.json<DraftBody>()? } catch { http.Answered { answer } => return answer }
+            try { save_pipeline_draft(workspace_id, caller.user_id, pipeline_id, body.graph_json)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_READ_DRAFT => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let d = try { read_pipeline_draft(workspace_id, caller.user_id, pipeline_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, DraftDetailBody { pipeline_id: d.pipeline_id, graph_json: d.graph_json, updated_by: d.updated_by, updated_at: d.updated_at })
+        },
+        ROUTE_VALIDATE_DRAFT => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let body = try { req.json<DraftBody>()? } catch { _ => DraftBody { graph_json: "" } }
+            let issues = try { validate_pipeline_draft(workspace_id, caller.user_id, pipeline_id, body.graph_json)? } catch { e => return error_response(e) }
+            let valid = issues.len() == 0
+            http.Response.json(200u16, ValidationResultBody { valid: valid, issues: issues })
+        },
+        ROUTE_PUBLISH_VERSION => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let version = try { publish_pipeline_version(workspace_id, caller.user_id, pipeline_id)? } catch { e => return error_response(e) }
+            http.Response.json(201u16, PublishedVersionBody { version: version })
+        },
+        ROUTE_DRY_RUN => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let nodes = try { dry_run_pipeline(workspace_id, caller.user_id, pipeline_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, DryRunBody { nodes: nodes })
+        },
+        ROUTE_LIST_VERSIONS => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let _ = auth_view(workspace_id, caller.user_id) catch { e => return error_response(e) }
+            let rows = try { list_version_rows(workspace_id, pipeline_id)? } catch { _ => return error_response(PipelineError.Storage) }
+            let out: Vec<VersionLineBody> = []
+            for r in rows { out.push(VersionLineBody { version_number: r.version_number, graph_json: r.graph_json.clone(), published_by: r.published_by.clone(), published_at: r.published_at.clone() }) }
+            http.Response.json(200u16, VersionListBody { versions: out })
+        },
+        ROUTE_SET_CRON_SCHEDULE => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let body = try { req.json<CronScheduleBody>()? } catch { http.Answered { answer } => return answer }
+            let cron = try { set_cron_schedule(workspace_id, caller.user_id, pipeline_id, body.cron, body.timezone, body.catch_up, body.max_concurrency, body.timeout_seconds, body.enabled)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, CronScheduleResultBody { cron: cron, timezone: body.timezone, catch_up: body.catch_up })
+        },
+        ROUTE_ROTATE_WEBHOOK => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let tok = try { rotate_webhook_token(workspace_id, caller.user_id, pipeline_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, WebhookTokenBody { token: tok })
+        },
+        ROUTE_RUN_NODES => {
+            let .Some(run_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let _ = auth_view(workspace_id, caller.user_id) catch { e => return error_response(e) }
+            let rows = try { list_run_node_rows(workspace_id, run_id)? } catch { _ => return error_response(PipelineError.Storage) }
+            let out: Vec<RunNodeLineBody> = []
+            for r in rows { out.push(RunNodeLineBody { node_id: r.node_id.clone(), state: r.state.clone(), rows_out: r.rows_out, message: r.message.clone() }) }
+            http.Response.json(200u16, RunNodesBody { nodes: out })
+        },
+        ROUTE_START_GRAPH_RUN => {
+            let .Some(pipeline_id) = req.param(1) else { return error_response(PipelineError.NotFound) }
+            let .Some(key) = req.header("idempotency-key") else { return http.Response.error_json(400u16, "idempotency_key_required", "Idempotency-Key header is required") }
+            let id = try { execute_graph_run(workspace_id, caller.user_id, pipeline_id, key)? } catch { e => return error_response(e) }
+            http.Response.json(202u16, IdBody { id: id })
+        },
         ROUTE_CREATE_PIPELINE => {
             let body = try { req.json<CreatePipelineBody>()? } catch { http.Answered { answer } => return answer }
             let id = try { create_pipeline(workspace_id, caller.user_id, body.name, body.source_id)? } catch { e => return error_response(e) }

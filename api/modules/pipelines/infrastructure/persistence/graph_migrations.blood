@@ -1,0 +1,75 @@
+namespace pipelines;
+
+const MIGRATION_GRAPH_VERSIONING: str = r#"
+CREATE TABLE IF NOT EXISTS pipelines.drafts (
+    pipeline_id  text PRIMARY KEY REFERENCES pipelines.pipelines (id) ON DELETE CASCADE,
+    workspace_id text NOT NULL,
+    graph_json   text NOT NULL,
+    updated_by   text NOT NULL,
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS drafts_workspace_idx ON pipelines.drafts (workspace_id);
+
+CREATE TABLE IF NOT EXISTS pipelines.versions (
+    pipeline_id    text NOT NULL REFERENCES pipelines.pipelines (id) ON DELETE CASCADE,
+    version_number integer NOT NULL CHECK (version_number >= 1),
+    workspace_id   text NOT NULL,
+    graph_json     text NOT NULL,
+    published_by   text NOT NULL,
+    published_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (pipeline_id, version_number)
+);
+CREATE INDEX IF NOT EXISTS versions_workspace_idx ON pipelines.versions (workspace_id);
+
+CREATE TABLE IF NOT EXISTS pipelines.run_nodes (
+    run_id       text NOT NULL REFERENCES pipelines.runs (id) ON DELETE CASCADE,
+    node_id      text NOT NULL,
+    workspace_id text NOT NULL,
+    state        text NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'skipped')),
+    rows_out     bigint NOT NULL DEFAULT 0,
+    message      text NOT NULL DEFAULT '',
+    started_at   timestamptz NOT NULL DEFAULT now(),
+    finished_at  timestamptz,
+    PRIMARY KEY (run_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS pipelines.webhook_triggers (
+    pipeline_id  text PRIMARY KEY REFERENCES pipelines.pipelines (id) ON DELETE CASCADE,
+    workspace_id text NOT NULL,
+    token_hash   text NOT NULL,
+    enabled      boolean NOT NULL DEFAULT true,
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE pipelines.runs ADD COLUMN IF NOT EXISTS pipeline_version integer NOT NULL DEFAULT 0;
+ALTER TABLE pipelines.schedules ADD COLUMN IF NOT EXISTS cron_expr text NOT NULL DEFAULT '';
+ALTER TABLE pipelines.schedules ADD COLUMN IF NOT EXISTS timezone text NOT NULL DEFAULT 'UTC';
+ALTER TABLE pipelines.schedules ADD COLUMN IF NOT EXISTS catch_up_policy text NOT NULL DEFAULT 'latest_only';
+ALTER TABLE pipelines.schedules ADD COLUMN IF NOT EXISTS max_concurrency integer NOT NULL DEFAULT 1;
+ALTER TABLE pipelines.schedules ADD COLUMN IF NOT EXISTS timeout_seconds integer NOT NULL DEFAULT 300;
+
+-- Migrate existing one-step copy pipelines to a two-node graph (source.dataset -> model.table)
+-- without losing run history.
+INSERT INTO pipelines.drafts (pipeline_id, workspace_id, graph_json, updated_by)
+SELECT
+    p.id,
+    p.workspace_id,
+    format(
+        '{"nodes":[{"id":"n1","type":"source.dataset","config_json":"{\"dataset_id\":\"%s\"}","position":{"x":0,"y":0}},{"id":"n2","type":"model.table","config_json":"{\"dataset_id\":\"%s\"}","position":{"x":280,"y":0}}],"edges":[{"from":"n1","to":"n2"}],"schedule":{"cron":"","timezone":"UTC","catch_up":"latest_only","max_concurrency":1,"timeout_seconds":300}}',
+        c.source_dataset_id,
+        c.target_dataset_id
+    ),
+    p.created_by
+FROM pipelines.pipelines p
+JOIN pipelines.copy_steps c ON c.pipeline_id = p.id
+ON CONFLICT (pipeline_id) DO NOTHING;
+
+INSERT INTO pipelines.versions (pipeline_id, version_number, workspace_id, graph_json, published_by)
+SELECT d.pipeline_id, 1, d.workspace_id, d.graph_json, d.updated_by
+FROM pipelines.drafts d
+ON CONFLICT (pipeline_id, version_number) DO NOTHING;
+"#
+
+pub fn graph_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123004, name: "pipelines_create_graph_versions", up: MIGRATION_GRAPH_VERSIONING.clone() }]
+}

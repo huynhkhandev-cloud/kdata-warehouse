@@ -1,0 +1,79 @@
+namespace pipelines;
+
+@derive(sql.Row)
+pub struct DraftRow {
+    pub pipeline_id: str,
+    pub graph_json: str,
+    pub updated_by: str,
+    pub updated_at: str,
+}
+
+@derive(sql.Row)
+pub struct VersionRow {
+    pub version_number: i64,
+    pub graph_json: str,
+    pub published_by: str,
+    pub published_at: str,
+}
+
+@derive(sql.Row)
+pub struct RunNodeRow {
+    pub node_id: str,
+    pub state: str,
+    pub rows_out: i64,
+    pub message: str,
+}
+
+pub fn upsert_draft_row(pipeline_id: str, workspace_id: str, graph_json: str, updated_by: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO pipelines.drafts (pipeline_id, workspace_id, graph_json, updated_by, updated_at) VALUES ($pipeline_id, $workspace_id, $graph_json, $updated_by, now()) ON CONFLICT (pipeline_id) DO UPDATE SET graph_json = EXCLUDED.graph_json, updated_by = EXCLUDED.updated_by, updated_at = now()".exec()?
+}
+
+pub fn find_draft_row(workspace_id: str, pipeline_id: str) -> Option<DraftRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT pipeline_id, graph_json, updated_by, updated_at::text AS updated_at FROM pipelines.drafts WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id".query_opt<DraftRow>()?
+}
+
+pub fn insert_next_version(pipeline_id: str, workspace_id: str, graph_json: str, published_by: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let next_v = sql"SELECT COALESCE(MAX(version_number), 0)::bigint + 1 FROM pipelines.versions WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id".scalar<i64>()?
+    let _ = sql"INSERT INTO pipelines.versions (pipeline_id, version_number, workspace_id, graph_json, published_by) VALUES ($pipeline_id, $next_v::integer, $workspace_id, $graph_json, $published_by)".exec()?
+    next_v
+}
+
+pub fn find_latest_version(workspace_id: str, pipeline_id: str) -> Option<VersionRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT version_number::bigint AS version_number, graph_json, published_by, published_at::text AS published_at FROM pipelines.versions WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY version_number DESC LIMIT 1".query_opt<VersionRow>()?
+}
+
+pub fn list_version_rows(workspace_id: str, pipeline_id: str) -> Vec<VersionRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT version_number::bigint AS version_number, graph_json, published_by, published_at::text AS published_at FROM pipelines.versions WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id ORDER BY version_number DESC".query_as<VersionRow>()?
+}
+
+pub fn upsert_run_node(run_id: str, node_id: str, workspace_id: str, state: str, rows_out: i64, message: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO pipelines.run_nodes (run_id, node_id, workspace_id, state, rows_out, message, finished_at) VALUES ($run_id, $node_id, $workspace_id, $state, $rows_out, $message, CASE WHEN $state IN ('succeeded','failed','skipped') THEN now() ELSE NULL END) ON CONFLICT (run_id, node_id) DO UPDATE SET state = EXCLUDED.state, rows_out = EXCLUDED.rows_out, message = EXCLUDED.message, finished_at = CASE WHEN EXCLUDED.state IN ('succeeded','failed','skipped') THEN now() ELSE NULL END".exec()?
+}
+
+pub fn list_run_node_rows(workspace_id: str, run_id: str) -> Vec<RunNodeRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT node_id, state, rows_out, message FROM pipelines.run_nodes WHERE workspace_id = $workspace_id AND run_id = $run_id ORDER BY node_id".query_as<RunNodeRow>()?
+}
+
+pub fn upsert_cron_schedule_row(
+    pipeline_id: str,
+    workspace_id: str,
+    set_by: str,
+    interval_seconds: i64,
+    cron_expr: str,
+    timezone: str,
+    catch_up_policy: str,
+    max_concurrency: i64,
+    timeout_seconds: i64,
+    enabled: bool,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let bounded_iv = if interval_seconds < 300 { 300 } else { interval_seconds }
+    let _ = sql"INSERT INTO pipelines.schedules (pipeline_id, workspace_id, set_by, interval_seconds, next_run_at, enabled, cron_expr, timezone, catch_up_policy, max_concurrency, timeout_seconds) VALUES ($pipeline_id, $workspace_id, $set_by, $bounded_iv, now() + make_interval(secs => $bounded_iv::double precision), $enabled, $cron_expr, $timezone, $catch_up_policy, $max_concurrency::integer, $timeout_seconds::integer) ON CONFLICT (pipeline_id) DO UPDATE SET set_by = EXCLUDED.set_by, cron_expr = EXCLUDED.cron_expr, timezone = EXCLUDED.timezone, catch_up_policy = EXCLUDED.catch_up_policy, max_concurrency = EXCLUDED.max_concurrency, timeout_seconds = EXCLUDED.timeout_seconds, enabled = EXCLUDED.enabled".exec()?
+}
+
+pub fn upsert_webhook_trigger_row(pipeline_id: str, workspace_id: str, token_hash: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO pipelines.webhook_triggers (pipeline_id, workspace_id, token_hash, enabled) VALUES ($pipeline_id, $workspace_id, $token_hash, true) ON CONFLICT (pipeline_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, enabled = true".exec()?
+}
+
+pub fn find_webhook_token_hash(workspace_id: str, pipeline_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT token_hash FROM pipelines.webhook_triggers WHERE workspace_id = $workspace_id AND pipeline_id = $pipeline_id AND enabled = true".scalar_opt<str>()?
+}
