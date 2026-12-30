@@ -3,8 +3,11 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useWorkspace } from '../../../app/providers/workspace-provider.tsx'
 import { keys } from '../../../lib/query/keys.ts'
+import '../../../styles/sources.css'
 import { ConnectorWizard } from '../components/connector-wizard.tsx'
-import { SourceList } from '../components/source-list.tsx'
+import { listWarehouseTables } from '../../datasets/services/datasets.service.ts'
+import { ConnectStage } from '../components/connect-stage.tsx'
+import { SourceList, type SourceUsage } from '../components/source-list.tsx'
 import {
   disableSource,
   listCatalogSources,
@@ -33,6 +36,12 @@ export function SourcesPage() {
     enabled: workspaceId !== null,
   })
 
+  const tablesQuery = useQuery({
+    queryKey: keys.warehouseTables(workspaceId ?? ''),
+    queryFn: () => listWarehouseTables(workspaceId ?? ''),
+    enabled: workspaceId !== null,
+  })
+
   const testMutation = useMutation({
     mutationFn: (src: CatalogSource) => testSource(workspaceId ?? '', src.id),
     onSuccess: (res) => {
@@ -50,29 +59,27 @@ export function SourcesPage() {
 
   if (!workspaceId) return null
 
+  const sources = sourcesQuery.data ?? []
+  const usage: Record<string, SourceUsage> = {}
+  for (const tbl of tablesQuery.data ?? []) {
+    if (tbl.origin_kind !== 'source') continue
+    const prev = usage[tbl.origin_id] ?? { tables: 0, rows: 0 }
+    usage[tbl.origin_id] = { tables: prev.tables + 1, rows: prev.rows + tbl.row_count }
+  }
+  const startWith = (connectorId: string | null) => {
+    setReconnectId(connectorId)
+    setWizardOpen(true)
+  }
+
   return (
-    <div className="grid min-w-0 gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="m-0 text-2xl font-extrabold tracking-tight">{t('sources.title')}</h1>
-          <p className="d-muted m-0 mt-1 text-sm">{t('sources.subtitle')}</p>
-        </div>
-        {!wizardOpen ? (
-          <button
-            type="button"
-            onClick={() => {
-              setReconnectId(null)
-              setWizardOpen(true)
-            }}
-            className="d-btn d-btn-primary shrink-0 text-sm"
-          >
-            {t('sources.addSource')}
-          </button>
-        ) : null}
-      </div>
+    <div className="src-page">
+      <header className="src-head">
+        <h1>{t('sources.hero')}</h1>
+        <p>{t('sources.heroSub')}</p>
+      </header>
 
       {feedback ? (
-        <div role="status" className="rounded-xl border border-[var(--d-line)] px-4 py-2.5 text-xs">
+        <div role="status" className="src-toast">
           {feedback}
         </div>
       ) : null}
@@ -88,29 +95,42 @@ export function SourcesPage() {
           }}
           onCreated={() => {
             void queryClient.invalidateQueries({ queryKey: keys.sources(workspaceId) })
+            void queryClient.invalidateQueries({ queryKey: keys.warehouseTables(workspaceId) })
           }}
         />
       ) : (
-        <SourceList
-          sources={sourcesQuery.data ?? []}
-          busyId={
-            testMutation.isPending
-              ? (testMutation.variables?.id ?? null)
-              : disableMutation.isPending
-                ? (disableMutation.variables?.id ?? null)
-                : null
-          }
-          onAdd={() => {
-            setReconnectId(null)
-            setWizardOpen(true)
-          }}
-          onTest={(src) => testMutation.mutate(src)}
-          onReconnect={(src) => {
-            setReconnectId(src.connector_id || src.kind)
-            setWizardOpen(true)
-          }}
-          onDisable={(src) => disableMutation.mutate(src)}
-        />
+        <>
+          <ConnectStage connectors={connectorsQuery.data ?? []} onConnect={startWith} />
+
+          <section className="src-mine">
+            <div className="src-mine-head">
+              <h2>
+                {t('sources.yourSources')} <span>{sources.length}</span>
+              </h2>
+              <button type="button" onClick={() => startWith(null)} className="src-link">
+                {t('sources.addSource')}
+              </button>
+            </div>
+            {sources.length === 0 ? (
+              <p className="src-none">{t('sources.emptyDetail')}</p>
+            ) : (
+              <SourceList
+                sources={sources}
+                usage={usage}
+                busyId={
+                  testMutation.isPending
+                    ? (testMutation.variables?.id ?? null)
+                    : disableMutation.isPending
+                      ? (disableMutation.variables?.id ?? null)
+                      : null
+                }
+                onTest={(src) => testMutation.mutate(src)}
+                onReconnect={(src) => startWith(src.connector_id || src.kind)}
+                onDisable={(src) => disableMutation.mutate(src)}
+              />
+            )}
+          </section>
+        </>
       )}
     </div>
   )

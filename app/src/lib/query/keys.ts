@@ -4,6 +4,7 @@ export const keys = {
   members: (ws: string) => ['members', ws] as const,
   usage: (ws: string) => ['usage', ws] as const,
   datasets: (ws: string) => ['datasets', ws] as const,
+  warehouseTables: (ws: string) => ['warehouse-tables', ws] as const,
   dataset: (ws: string, id: string) => ['dataset', ws, id] as const,
   rows: (ws: string, id: string, offset: number) => ['rows', ws, id, offset] as const,
   metrics: (ws: string) => ['metrics', ws] as const,

@@ -1,6 +1,9 @@
 import { apiFetch } from '../../../lib/api/client.ts'
 import type {
   CatalogSource,
+  ConfirmResult,
+  DraftColumn,
+  OptionItem,
   ConnectorSpec,
   DiscoveredObject,
   PreviewResult,
@@ -68,4 +71,49 @@ export const startOAuth = (workspaceId: string, provider: string, returnTo = '/a
       method: 'POST',
       json: { provider, return_to: returnTo },
     },
+  )
+
+export const listSourceOptions = (
+  workspaceId: string,
+  sourceId: string,
+  field: string,
+  configJson = '',
+) =>
+  apiFetch<{ options: OptionItem[] }>(
+    `/v1/workspaces/${workspaceId}/data-sources/${sourceId}/options`,
+    { method: 'POST', json: { field, config_json: configJson } },
+  ).then((r) => r.options)
+
+export const saveObjectMapping = (
+  workspaceId: string,
+  sourceId: string,
+  body: {
+    readonly objectId: string
+    readonly displayName: string
+    readonly headerRow: number
+    readonly configJson: string
+    readonly columns: readonly DraftColumn[]
+  },
+) =>
+  apiFetch<{ version: number }>(`/v1/workspaces/${workspaceId}/data-sources/${sourceId}/objects`, {
+    method: 'PUT',
+    json: {
+      object_id: body.objectId,
+      display_name: body.displayName,
+      header_row: body.headerRow,
+      config_json: body.configJson,
+      columns: body.columns.map((c) => ({
+        source_name: c.sourceName,
+        target_name: c.targetName,
+        type_name: c.typeName,
+        included: c.included,
+        sensitive: c.sensitive,
+      })),
+    },
+  })
+
+export const confirmObject = (workspaceId: string, sourceId: string, objectId: string) =>
+  apiFetch<ConfirmResult>(
+    `/v1/workspaces/${workspaceId}/data-sources/${sourceId}/objects/${encodeURIComponent(objectId)}/confirm`,
+    { method: 'POST' },
   )

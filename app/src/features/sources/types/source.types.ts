@@ -51,3 +51,33 @@ export interface TestSourceResult {
   readonly ok: boolean
   readonly message: string
 }
+
+export interface OptionItem {
+  readonly value: string
+  readonly label: string
+  readonly hint: string
+}
+
+export type ColumnType = 'text' | 'integer' | 'decimal' | 'boolean' | 'timestamp'
+
+export interface DraftColumn {
+  readonly sourceName: string
+  readonly targetName: string
+  readonly typeName: ColumnType
+  readonly included: boolean
+  readonly sensitive: boolean
+}
+
+export interface ObjectDraft {
+  readonly headerRow: number
+  readonly columns: readonly DraftColumn[]
+}
+
+export interface ConfirmResult {
+  readonly object_id: string
+  readonly bronze_table: string
+  readonly rows_loaded: number
+  readonly rows_rejected: number
+  readonly version: number
+  readonly new_columns: readonly string[]
+}
