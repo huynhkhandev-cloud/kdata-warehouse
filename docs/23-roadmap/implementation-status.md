@@ -15,6 +15,7 @@ Blood 0.0.22 (pre-alpha, unaudited crypto/TLS per its own docs) is installed loc
 | Database tables | 35 in 14 schemas ([data-dictionary](../18-database/data-dictionary.md)) |
 | Backend checks | `blood check` passes, `blood lint` 0 findings, 163 of 163 tests pass |
 | Phase 01 (ADR-040 warehouse foundation) | Implemented: migration `2026123001` (`applications`, `bronzes`, `silvers`, `golds`, `reports`, roles `kdata_tenant`/`kdata_ingest`/`kdata_transform`, `applications.tenant_tables`, `applications.tenant_partitions`), `tenant_tables.blood`, `tenant_gateway.blood`, `purge_workspaces.blood` partition drop, `tenant_isolation_tests.blood` (167/167 Blood tests pass on real PostgreSQL 17 `kdata_test`) |
+| Phase 02 (ADR-039 catalog, OAuth, Postgres & Sheets) | Implemented: `oauth` module (`2026123002`, PKCE S256, sealed tokens, auto-refresh, `needs_attention`, routes `1500-1503`), `data_sources` catalog (`2026123003`, 8-connector catalog, `ConnectorDriver` contract, PostgreSQL SSL/SSRF/watermark/bronze-landing, Google Sheets header detection & type inference, status pausing pipeline schedules, routes `508-514`; `oauth` 3/3 + `data_sources` 16/16 tests pass on real PG 17) |
 | Process commands | `migrate`, `serve`, `work`, `work-once`, `grant-operator` ([configuration](../13-backend/configuration.md)) |
 | Customer UI (`/app`) | temporary UI: sign-up, sign-in, workspaces, datasets with columns and rows, metrics, dashboards; verified end to end against the real backend; not yet committed |
 | `/platform` | shell only |

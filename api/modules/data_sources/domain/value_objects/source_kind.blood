@@ -1,10 +1,19 @@
 namespace data_sources;
 
 @derive(Copy, Eq, Show)
-pub enum SourceKind { Postgres, Csv, HttpJson }
+pub enum SourceKind { Postgres, Csv, HttpJson, GoogleSheets, Firebase, GoogleAds, MetaAds, TiktokAds }
 
 pub fn source_kind_name(kind: SourceKind) -> str {
-    match kind { SourceKind.Postgres => "postgres", SourceKind.Csv => "csv", SourceKind.HttpJson => "http_json" }
+    match kind {
+        SourceKind.Postgres => "postgres",
+        SourceKind.Csv => "csv",
+        SourceKind.HttpJson => "http_json",
+        SourceKind.GoogleSheets => "google_sheets",
+        SourceKind.Firebase => "firebase",
+        SourceKind.GoogleAds => "google_ads",
+        SourceKind.MetaAds => "meta_ads",
+        SourceKind.TiktokAds => "tiktok_ads",
+    }
 }
 
 pub fn parse_source_kind(text: str) -> SourceKind fails { std.Malformed } {
@@ -12,6 +21,11 @@ pub fn parse_source_kind(text: str) -> SourceKind fails { std.Malformed } {
         "postgres" => SourceKind.Postgres,
         "csv" => SourceKind.Csv,
         "http_json" => SourceKind.HttpJson,
+        "google_sheets" => SourceKind.GoogleSheets,
+        "firebase" => SourceKind.Firebase,
+        "google_ads" => SourceKind.GoogleAds,
+        "meta_ads" => SourceKind.MetaAds,
+        "tiktok_ads" => SourceKind.TiktokAds,
         _ => fail std.Malformed { at: 0 },
     }
 }

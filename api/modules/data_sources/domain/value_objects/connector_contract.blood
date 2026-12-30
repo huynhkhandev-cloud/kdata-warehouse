@@ -1,0 +1,211 @@
+namespace data_sources;
+
+/// Error classification shared across every connector (docs/05-data-platform/connector-framework.md).
+@derive(Copy, Eq, Show)
+pub enum ConnectorErrorClass {
+    Transient,
+    RateLimited,
+    Auth,
+    Config,
+    SourceSchemaChanged,
+    Fatal,
+}
+
+pub fn error_class_code(c: ConnectorErrorClass) -> str {
+    match c {
+        ConnectorErrorClass.Transient => "transient",
+        ConnectorErrorClass.RateLimited => "rate_limited",
+        ConnectorErrorClass.Auth => "auth",
+        ConnectorErrorClass.Config => "config",
+        ConnectorErrorClass.SourceSchemaChanged => "source_schema_changed",
+        ConnectorErrorClass.Fatal => "fatal",
+    }
+}
+
+/// Plain-language error message surfaced to non-technical end users (never includes raw secrets).
+pub fn plain_error_message(c: ConnectorErrorClass, connector_id: str, detail: str) -> str {
+    match c {
+        ConnectorErrorClass.Auth => match connector_id {
+            "google_sheets" => "Google says you do not have access to this sheet or your session expired. Reconnect your Google account or ask the owner to share the sheet.",
+            "google_ads" => "Google Ads access expired or was revoked. Click Reconnect to sign in again.",
+            "meta_ads" => "Meta Ads authorization expired or was revoked. Click Reconnect to renew access.",
+            "tiktok_ads" => "TikTok Ads authorization expired or was revoked. Click Reconnect to renew access.",
+            "firebase" => "Firebase rejected your credentials. Upload a valid service account JSON or reconnect Google.",
+            _ => "Authentication failed for ${connector_id}. Check your credentials or reconnect.",
+        },
+        ConnectorErrorClass.RateLimited => "${connector_id} is temporarily rate-limiting requests. KData will retry automatically.",
+        ConnectorErrorClass.Config => if detail.len() > 0 { detail.clone() } else { "Please check your ${connector_id} connection settings and try again." },
+        ConnectorErrorClass.SourceSchemaChanged => "The source schema changed (${detail}). Re-run discovery to review columns.",
+        ConnectorErrorClass.Transient => "Could not reach ${connector_id} right now. KData will retry shortly.",
+        ConnectorErrorClass.Fatal => "The ${connector_id} import encountered an unrecoverable error. Review the source settings.",
+    }
+}
+
+@derive(std.Json)
+pub struct ConnectorSpec {
+    pub id: str,
+    pub version: str,
+    pub display_name: str,
+    pub category: str,
+    pub connection_method: str,
+    pub strategies: Vec<str>,
+    pub secret_fields: Vec<str>,
+    pub capabilities: Vec<str>,
+    pub config_schema_json: str,
+    pub description: str,
+}
+
+@derive(std.Json)
+pub struct DiscoveredColumn {
+    pub name: str,
+    pub type_name: str,
+    pub nullable: bool,
+}
+
+@derive(std.Json)
+pub struct DiscoveredObject {
+    pub id: str,
+    pub schema_name: str,
+    pub name: str,
+    pub kind: str,
+    pub columns: Vec<DiscoveredColumn>,
+}
+
+@derive(std.Json)
+pub struct PreviewResult {
+    pub columns: Vec<DiscoveredColumn>,
+    pub rows: Vec<Vec<str>>,
+    pub warnings: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ExtractBatch {
+    pub columns: Vec<DiscoveredColumn>,
+    pub rows: Vec<Vec<str>>,
+    pub next_watermark: str,
+    pub warnings: Vec<str>,
+}
+
+/// Connector timeout budget for test_connection (seconds).
+pub const TEST_CONNECTION_TIMEOUT_SECS: i64 = 15
+
+/// Maximum rows returned by any preview call.
+pub const MAX_PREVIEW_ROWS: u64 = 50u64
+
+/// Contract implemented by every connector driver (real or in-memory fake for tests).
+pub service ConnectorDriver {
+    fn test_connection(connector_id: str, config_json: str, secret: str) -> bool fails { ConnectorErrorClass }
+    fn discover(connector_id: str, config_json: str, secret: str) -> Vec<DiscoveredObject> fails { ConnectorErrorClass }
+    fn preview(connector_id: str, config_json: str, secret: str, object_id: str, max_rows: u64) -> PreviewResult fails { ConnectorErrorClass }
+    fn extract(connector_id: str, config_json: str, secret: str, object_id: str, strategy: str, watermark: str) -> ExtractBatch fails { ConnectorErrorClass }
+}
+
+/// First-wave + existing source catalog (ADR-039). Contains zero secrets.
+pub fn list_catalog_connectors() -> Vec<ConnectorSpec> {
+    [
+        ConnectorSpec {
+            id: "postgres",
+            version: "1.0.0",
+            display_name: "PostgreSQL",
+            category: "database",
+            connection_method: "form",
+            strategies: ["full", "incremental"],
+            secret_fields: ["password"],
+            capabilities: ["discover", "preview", "extract", "incremental_watermark", "ssl"],
+            config_schema_json: r#"{"type":"object","required":["host","port","database","username"],"properties":{"host":{"type":"string"},"port":{"type":"integer","default":5432},"database":{"type":"string"},"username":{"type":"string"},"password":{"type":"string","format":"password"},"ssl_mode":{"type":"string","enum":["require","verify-full","disable"],"default":"require"}}}"#,
+            description: "Connect a read-only PostgreSQL database over SSL.",
+        },
+        ConnectorSpec {
+            id: "google_sheets",
+            version: "1.0.0",
+            display_name: "Google Sheets",
+            category: "spreadsheet",
+            connection_method: "oauth",
+            strategies: ["full"],
+            secret_fields: ["access_token", "refresh_token"],
+            capabilities: ["discover", "preview", "extract", "header_detection", "type_inference"],
+            config_schema_json: r#"{"type":"object","properties":{"spreadsheet_id":{"type":"string"},"tab_name":{"type":"string"},"header_row":{"type":"integer","default":1}}}"#,
+            description: "Read-only sync from Google Drive spreadsheets.",
+        },
+        ConnectorSpec {
+            id: "firebase",
+            version: "1.0.0",
+            display_name: "Firebase (Firestore)",
+            category: "app_backend",
+            connection_method: "service_account_upload",
+            strategies: ["full", "incremental", "window"],
+            secret_fields: ["service_account_json"],
+            capabilities: ["discover", "preview", "extract", "json_flatten"],
+            config_schema_json: r#"{"type":"object","required":["project_id"],"properties":{"project_id":{"type":"string"},"database_id":{"type":"string","default":"(default)"},"updated_at_field":{"type":"string"}}}"#,
+            description: "Sync Firestore collections via service account JSON or Google sign-in.",
+        },
+        ConnectorSpec {
+            id: "google_ads",
+            version: "1.0.0",
+            display_name: "Google Ads",
+            category: "ads",
+            connection_method: "oauth",
+            strategies: ["window"],
+            secret_fields: ["access_token", "refresh_token"],
+            capabilities: ["discover", "preview", "extract", "report_presets", "window_restate"],
+            config_schema_json: r#"{"type":"object","required":["customer_id","report_preset"],"properties":{"customer_id":{"type":"string"},"report_preset":{"type":"string","enum":["campaign_daily","ad_group_daily","ad_daily"]},"window_days":{"type":"integer","default":30}}}"#,
+            description: "Daily campaign, ad group, and ad performance with trailing window restatement.",
+        },
+        ConnectorSpec {
+            id: "meta_ads",
+            version: "1.0.0",
+            display_name: "Meta Ads",
+            category: "ads",
+            connection_method: "oauth",
+            strategies: ["window"],
+            secret_fields: ["access_token", "refresh_token"],
+            capabilities: ["discover", "preview", "extract", "report_presets", "window_restate"],
+            config_schema_json: r#"{"type":"object","required":["ad_account_id","report_preset"],"properties":{"ad_account_id":{"type":"string"},"report_preset":{"type":"string","enum":["campaign_daily","ad_set_daily","ad_daily"]},"window_days":{"type":"integer","default":30}}}"#,
+            description: "Facebook and Instagram ad insights with attribution window restatement.",
+        },
+        ConnectorSpec {
+            id: "tiktok_ads",
+            version: "1.0.0",
+            display_name: "TikTok Ads",
+            category: "ads",
+            connection_method: "oauth",
+            strategies: ["window"],
+            secret_fields: ["access_token", "refresh_token"],
+            capabilities: ["discover", "preview", "extract", "report_presets", "window_restate"],
+            config_schema_json: r#"{"type":"object","required":["advertiser_id","report_preset"],"properties":{"advertiser_id":{"type":"string"},"report_preset":{"type":"string","enum":["campaign_daily","adgroup_daily","ad_daily"]},"window_days":{"type":"integer","default":30}}}"#,
+            description: "TikTok Ads reporting with trailing window restatement.",
+        },
+        ConnectorSpec {
+            id: "csv",
+            version: "1.0.0",
+            display_name: "CSV / Excel",
+            category: "file",
+            connection_method: "upload",
+            strategies: ["full"],
+            secret_fields: [],
+            capabilities: ["preview", "extract"],
+            config_schema_json: r#"{"type":"object","properties":{"url":{"type":"string"},"has_header":{"type":"boolean","default":true}}}"#,
+            description: "Upload CSV files or pull from an HTTPS CSV URL.",
+        },
+        ConnectorSpec {
+            id: "http_json",
+            version: "1.0.0",
+            display_name: "HTTP JSON",
+            category: "api",
+            connection_method: "form",
+            strategies: ["full"],
+            secret_fields: ["bearer_token"],
+            capabilities: ["preview", "extract"],
+            config_schema_json: r#"{"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string"},"bearer_token":{"type":"string","format":"password"}}}"#,
+            description: "Fetch structured JSON rows over HTTPS with an optional bearer token.",
+        },
+    ]
+}
+
+pub fn find_connector_spec(connector_id: str) -> Option<ConnectorSpec> {
+    let all = list_catalog_connectors()
+    for spec in move all {
+        if spec.id == connector_id { return .Some(spec) }
+    }
+    .None
+}

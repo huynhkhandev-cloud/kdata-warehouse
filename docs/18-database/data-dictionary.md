@@ -46,7 +46,9 @@
 
 | Table | Columns | Rules |
 |---|---|---|
-| `data_sources.sources` | id (pk), workspace_id, name, kind, endpoint, sealed_secret, status, created_at | name 1–120, unique per workspace; kind `postgres`, `csv`, `http_json`; status `active` or `disabled` |
+| `data_sources.sources` | id (pk), workspace_id, name, kind, endpoint, sealed_secret, status, connector_id, config_json, oauth_connection_id, last_error_class, last_error_message, created_at, updated_at | name 1–120, unique per workspace; kind `postgres`, `csv`, `http_json`, `google_sheets`, `firebase`, `google_ads`, `meta_ads`, `tiktok_ads`; status `active`, `connected`, `needs_attention`, `disabled` |
+| `oauth.sessions` | state (pk), workspace_id, actor_id, provider, code_verifier, redirect_uri, return_to, consumed_at, expires_at, created_at | single-use PKCE sessions, expire after 15 minutes |
+| `oauth.connections` | id (pk), workspace_id, owner_id, provider, account_label, scopes, sealed_access_token, sealed_refresh_token, expires_at, status, last_error, created_at, updated_at | tokens AES-256-GCM sealed with `workspace_id\|connection_id` AAD; status `connected`, `needs_attention`, `revoked` |
 | `data_sources.imports` | id (pk), workspace_id, actor_id, source_id, dataset_id, idempotency_key, state, rows_loaded, error_code, created_at | state `queued`, `done`, `failed`; (workspace_id, idempotency_key) unique |
 | `pipelines.pipelines` | id (pk), workspace_id, name, source_id, created_by, created_at | name 1–120, unique per workspace |
 | `pipelines.copy_steps` | pipeline_id (pk) → pipelines, source_dataset_id, target_dataset_id | the two datasets must differ |

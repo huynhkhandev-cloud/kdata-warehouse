@@ -1,0 +1,163 @@
+namespace oauth;
+
+@derive(Copy, Eq, Show)
+pub enum OAuthError {
+    UnsupportedProvider,
+    InvalidState,
+    StateExpired,
+    Forbidden,
+    NotFound,
+    TokenExchangeFailed,
+    RefreshFailed,
+    NotConfigured,
+    Storage,
+    Internal,
+}
+
+pub fn oauth_http_status(e: OAuthError) -> u16 {
+    match e {
+        OAuthError.UnsupportedProvider => 422u16,
+        OAuthError.InvalidState => 400u16,
+        OAuthError.StateExpired => 400u16,
+        OAuthError.Forbidden => 403u16,
+        OAuthError.NotFound => 404u16,
+        OAuthError.TokenExchangeFailed => 502u16,
+        OAuthError.RefreshFailed => 401u16,
+        OAuthError.NotConfigured => 501u16,
+        OAuthError.Storage => 503u16,
+        OAuthError.Internal => 500u16,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum OAuthProvider { GoogleSheets, GoogleAds, Firebase, MetaAds, TiktokAds }
+
+pub fn provider_id_name(p: OAuthProvider) -> str {
+    match p {
+        OAuthProvider.GoogleSheets => "google_sheets",
+        OAuthProvider.GoogleAds => "google_ads",
+        OAuthProvider.Firebase => "firebase",
+        OAuthProvider.MetaAds => "meta_ads",
+        OAuthProvider.TiktokAds => "tiktok_ads",
+    }
+}
+
+pub fn parse_provider(text: str) -> OAuthProvider fails { OAuthError } {
+    match text {
+        "google_sheets" => OAuthProvider.GoogleSheets,
+        "google_ads" => OAuthProvider.GoogleAds,
+        "firebase" => OAuthProvider.Firebase,
+        "meta_ads" => OAuthProvider.MetaAds,
+        "tiktok_ads" => OAuthProvider.TiktokAds,
+        _ => fail OAuthError.UnsupportedProvider,
+    }
+}
+
+/// Least-privilege read-only scopes per provider (ADR-039).
+pub fn default_scopes(p: OAuthProvider) -> str {
+    match p {
+        OAuthProvider.GoogleSheets => "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets.readonly",
+        OAuthProvider.GoogleAds => "https://www.googleapis.com/auth/adwords",
+        OAuthProvider.Firebase => "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/cloud-platform.read-only",
+        OAuthProvider.MetaAds => "ads_read read_insights",
+        OAuthProvider.TiktokAds => "ad.read reporting.read",
+    }
+}
+
+pub fn authorize_endpoint(p: OAuthProvider) -> str {
+    match p {
+        OAuthProvider.GoogleSheets => "https://accounts.google.com/o/oauth2/v2/auth",
+        OAuthProvider.GoogleAds => "https://accounts.google.com/o/oauth2/v2/auth",
+        OAuthProvider.Firebase => "https://accounts.google.com/o/oauth2/v2/auth",
+        OAuthProvider.MetaAds => "https://www.facebook.com/v21.0/dialog/oauth",
+        OAuthProvider.TiktokAds => "https://business-api.tiktok.com/portal/auth",
+    }
+}
+
+pub fn provider_env_prefix(p: OAuthProvider) -> str {
+    match p {
+        OAuthProvider.GoogleSheets => "KDATA_OAUTH_GOOGLE",
+        OAuthProvider.GoogleAds => "KDATA_OAUTH_GOOGLE_ADS",
+        OAuthProvider.Firebase => "KDATA_OAUTH_GOOGLE",
+        OAuthProvider.MetaAds => "KDATA_OAUTH_META_ADS",
+        OAuthProvider.TiktokAds => "KDATA_OAUTH_TIKTOK_ADS",
+    }
+}
+
+/// Token response returned by a provider adapter (real HTTP or in-memory fake in tests).
+@derive(std.Json)
+pub struct OAuthTokenSet {
+    pub access_token: str,
+    pub refresh_token: str,
+    pub expires_in_seconds: i64,
+    pub account_label: str,
+    pub scopes: str,
+}
+
+/// Provider abstraction so tests never hit real Google/Meta/TikTok OAuth endpoints.
+pub service OAuthProviderClient {
+    fn exchange_code(provider: str, code: str, code_verifier: str, redirect_uri: str) -> OAuthTokenSet fails { OAuthError }
+    fn refresh_token(provider: str, refresh_token: str) -> OAuthTokenSet fails { OAuthError }
+}
+
+const B64URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/// RFC 4648 base64url encoder without padding (used for PKCE S256 challenges).
+pub fn base64url_encode(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let b0 = bytes[i].to_u64()
+        let has1 = (i + 1) < n
+        let has2 = (i + 2) < n
+        let b1 = if has1 { bytes[i + 1].to_u64() } else { 0u64 }
+        let b2 = if has2 { bytes[i + 2].to_u64() } else { 0u64 }
+        let c0 = (b0 >> 2u64) & 63u64
+        let c1 = ((b0 & 3u64) << 4u64) | ((b1 >> 4u64) & 15u64)
+        let c2 = ((b1 & 15u64) << 2u64) | ((b2 >> 6u64) & 3u64)
+        let c3 = b2 & 63u64
+        out.push(B64URL.byte(c0))
+        out.push(B64URL.byte(c1))
+        if has1 { out.push(B64URL.byte(c2)) }
+        if has2 { out.push(B64URL.byte(c3)) }
+        i = i + 3
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Computes the PKCE S256 code_challenge for a given code_verifier.
+pub fn pkce_s256_challenge(code_verifier: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(code_verifier))
+    base64url_encode(digest[0..32])
+}
+
+/// Minimal URL query encoding for OAuth parameters (spaces, `:`, `/`, `&`, `=`, `?`, `#`, `+`, `%`).
+pub fn url_encode_param(raw: str) -> str {
+    let out = raw.replace("%", "%25")
+    out = out.replace(" ", "%20")
+    out = out.replace(":", "%3A")
+    out = out.replace("/", "%2F")
+    out = out.replace("?", "%3F")
+    out = out.replace("&", "%26")
+    out = out.replace("=", "%3D")
+    out = out.replace("#", "%23")
+    out.replace("+", "%2B")
+}
+
+/// Builds the provider consent URL with state and PKCE S256 challenge.
+pub fn build_authorize_url(
+    p: OAuthProvider,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    code_challenge: str,
+) -> str {
+    let base = authorize_endpoint(p)
+    let scopes = url_encode_param(default_scopes(p))
+    let r = url_encode_param(redirect_uri)
+    let cid = url_encode_param(client_id)
+    let st = url_encode_param(state)
+    let cc = url_encode_param(code_challenge)
+    "${base}?client_id=${cid}&redirect_uri=${r}&response_type=code&scope=${scopes}&state=${st}&code_challenge=${cc}&code_challenge_method=S256&access_type=offline&prompt=consent"
+}

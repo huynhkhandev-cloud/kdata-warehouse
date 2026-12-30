@@ -1,0 +1,203 @@
+namespace data_sources;
+
+/// Registers a source through the ADR-039 catalog contract.
+/// Validates `connector_id`, validates PostgreSQL SSRF rules (when `postgres`), seals
+/// `secret_payload` with `workspace_id|source_id` AAD, and never returns or logs any secret.
+pub fn register_connector_source(
+    master_key: [u8],
+    workspace_id: str,
+    actor_id: str,
+    raw_name: str,
+    connector_id: str,
+    config_json: str,
+    oauth_connection_id: str,
+    secret_payload: str,
+) -> str needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let name = raw_name.trim()
+    if name.len() == 0 || name.len() > 120 { fail DataSourceError.InvalidName }
+    let .Some(spec) = find_connector_spec(connector_id) else { fail DataSourceError.InvalidKind }
+    if connector_id == "postgres" {
+        let _ = validate_postgres_config(config_json) catch { _ => fail DataSourceError.InvalidEndpoint }
+    }
+    let id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
+    let sealed = kernel.seal_secret(master_key, "${workspace_id}|${id}", secret_payload) catch { _ => fail DataSourceError.Internal }
+    insert_catalog_source(id, workspace_id, name, spec.id, config_json, oauth_connection_id, sealed) catch {
+        sql.Error.UniqueViolation => fail DataSourceError.InvalidName,
+        _ => fail DataSourceError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.catalog_register", target: id.clone(), detail: spec.id }) catch { _ => fail DataSourceError.Storage }
+    id
+}
+
+/// Pauses every enabled pipeline schedule referencing `source_id` inside `workspace_id`.
+/// Lives here via direct parameterized SQL on `pipelines.schedules` to avoid a circular package dep.
+pub fn pause_schedules_for_source(workspace_id: str, source_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE pipelines.schedules s SET enabled = false FROM pipelines.pipelines p WHERE s.pipeline_id = p.id AND p.workspace_id = $workspace_id AND p.source_id = $source_id AND s.enabled = true".exec()?
+}
+
+/// Transitions a source to `needs_attention`, pauses its referencing pipeline schedules,
+/// and records an audit event notifying owners. Never includes raw credentials.
+pub fn mark_source_needs_attention(
+    workspace_id: str,
+    source_id: str,
+    error_class: ConnectorErrorClass,
+    connector_id: str,
+    detail: str,
+) -> i64 needs { sql.Db, std.sys.Random } fails { DataSourceError } {
+    let msg = plain_error_message(error_class, connector_id, detail)
+    let code = error_class_code(error_class)
+    let ok = set_source_needs_attention(workspace_id, source_id, code, msg) catch { _ => fail DataSourceError.Storage }
+    if !ok { fail DataSourceError.NotFound }
+    let paused = pause_schedules_for_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage }
+    audit.record_audit_event(audit.AuditEntry { actor_id: "system", workspace_id: workspace_id.clone(), action: "data_source.needs_attention", target: source_id.clone(), detail: code }) catch { _ => fail DataSourceError.Storage }
+    paused
+}
+
+/// Tests connectivity for a saved source using the injected `ConnectorDriver`.
+/// On an `Auth` error class, moves the source to `needs_attention` and pauses referencing pipelines.
+pub fn test_connector_source(
+    master_key: [u8],
+    workspace_id: str,
+    actor_id: str,
+    source_id: str,
+) -> (bool, str) needs { sql.Db, std.sys.Random, ConnectorDriver } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let .Some(src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    if src.status == "disabled" { fail DataSourceError.NotFound }
+    let .Some(sealed) = find_sealed_secret(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let secret = kernel.open_secret(master_key, "${workspace_id}|${source_id}", sealed) catch { _ => fail DataSourceError.Internal }
+    let ok = try {
+        ConnectorDriver.test_connection(src.connector_id, src.config_json, secret)?
+    } catch {
+        err_class => {
+            if err_class == ConnectorErrorClass.Auth {
+                let _ = (try mark_source_needs_attention(workspace_id, source_id, err_class, src.connector_id, "")).ok()
+            }
+            return (false, plain_error_message(err_class, src.connector_id, ""))
+        }
+    }
+    if ok && src.status == "needs_attention" {
+        let _ = (try clear_source_attention(workspace_id, source_id)).ok()
+    }
+    (ok, if ok { "Connection verified." } else { "Connection check failed." })
+}
+
+pub fn discover_connector_source(
+    master_key: [u8],
+    workspace_id: str,
+    actor_id: str,
+    source_id: str,
+) -> Vec<DiscoveredObject> needs { sql.Db, std.sys.Random, ConnectorDriver } fails { DataSourceError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail DataSourceError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DataSourceError.NotFound,
+        _ => fail DataSourceError.Storage,
+    }
+    let .Some(src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let .Some(sealed) = find_sealed_secret(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let secret = kernel.open_secret(master_key, "${workspace_id}|${source_id}", sealed) catch { _ => fail DataSourceError.Internal }
+    try {
+        ConnectorDriver.discover(src.connector_id, src.config_json, secret)?
+    } catch {
+        err_class => {
+            if err_class == ConnectorErrorClass.Auth {
+                let _ = (try mark_source_needs_attention(workspace_id, source_id, err_class, src.connector_id, "")).ok()
+            }
+            fail DataSourceError.FetchFailed
+        }
+    }
+}
+
+pub fn preview_connector_source(
+    master_key: [u8],
+    workspace_id: str,
+    actor_id: str,
+    source_id: str,
+    object_id: str,
+    limit: u64,
+) -> PreviewResult needs { sql.Db, std.sys.Random, ConnectorDriver } fails { DataSourceError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+        workspaces.WorkspaceError.Forbidden => fail DataSourceError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail DataSourceError.NotFound,
+        _ => fail DataSourceError.Storage,
+    }
+    let .Some(src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let .Some(sealed) = find_sealed_secret(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let secret = kernel.open_secret(master_key, "${workspace_id}|${source_id}", sealed) catch { _ => fail DataSourceError.Internal }
+    let bounded = if limit < 1u64 || limit > MAX_PREVIEW_ROWS { MAX_PREVIEW_ROWS } else { limit }
+    ConnectorDriver.preview(src.connector_id, src.config_json, secret, object_id, bounded) catch {
+        _ => fail DataSourceError.FetchFailed,
+    }
+}
+
+/// Orchestrates `extract -> create bronze partitioned table -> append rows` for a workspace source,
+/// auditing the landing without logging any credential or row data.
+pub fn land_source_bronze(
+    master_key: [u8],
+    workspace_id: str,
+    actor_id: str,
+    source_id: str,
+    object_id: str,
+    table_name: str,
+    strategy: str,
+    watermark: str,
+) -> LandBronzeResultBody needs { sql.Db, std.sys.Random, ConnectorDriver } fails { DataSourceError } {
+    authorize_edit(workspace_id, actor_id)?
+    let .Some(src) = find_catalog_source(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    if src.status == "disabled" || src.status == "needs_attention" { fail DataSourceError.InvalidKind }
+    let .Some(sealed) = find_sealed_secret(workspace_id, source_id) catch { _ => fail DataSourceError.Storage } else { fail DataSourceError.NotFound }
+    let secret = kernel.open_secret(master_key, "${workspace_id}|${source_id}", sealed) catch { _ => fail DataSourceError.Internal }
+    let batch = try {
+        ConnectorDriver.extract(src.connector_id, src.config_json, secret, object_id, strategy, watermark)?
+    } catch {
+        err_class => {
+            if err_class == ConnectorErrorClass.Auth {
+                let _ = (try mark_source_needs_attention(workspace_id, source_id, err_class, src.connector_id, "")).ok()
+            }
+            fail DataSourceError.FetchFailed
+        }
+    }
+    let batch_id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
+    let safe_table = if warehouse.is_valid_pg_ident(table_name) { table_name } else { sanitize_bronze_table_name(source_id, object_id) }
+    let loaded = land_rows_in_bronze(workspace_id, source_id, batch_id, safe_table, batch.columns, batch.rows, "insert") catch {
+        _ => fail DataSourceError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "data_source.land_bronze", target: safe_table.clone(), detail: "${loaded} rows" }) catch { _ => fail DataSourceError.Storage }
+    LandBronzeResultBody { table_name: safe_table, batch_id: batch_id, rows_loaded: loaded }
+}
+
+/// Default host stub driver until real external provider network adapters are wired per deployment.
+pub layer StubConnectorDriver: ConnectorDriver {
+    fn test_connection(connector_id: str, config_json: str, secret: str) -> bool fails { ConnectorErrorClass } {
+        let _ = secret
+        if connector_id == "postgres" {
+            let _ = validate_postgres_config(config_json)?
+        }
+        true
+    }
+    fn discover(connector_id: str, config_json: str, secret: str) -> Vec<DiscoveredObject> fails { ConnectorErrorClass } {
+        let _ = config_json; let _ = secret
+        if connector_id == "google_sheets" {
+            return [DiscoveredObject {
+                id: "orders_sheet_tab",
+                schema_name: "drive",
+                name: "Orders",
+                kind: "sheet_tab",
+                columns: [
+                    DiscoveredColumn { name: "order_id", type_name: "text", nullable: false },
+                    DiscoveredColumn { name: "total", type_name: "decimal", nullable: true },
+                ],
+            }]
+        }
+        []
+    }
+    fn preview(connector_id: str, config_json: str, secret: str, object_id: str, max_rows: u64) -> PreviewResult fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = max_rows
+        PreviewResult { columns: [], rows: [], warnings: [] }
+    }
+    fn extract(connector_id: str, config_json: str, secret: str, object_id: str, strategy: str, watermark: str) -> ExtractBatch fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = strategy; let _ = watermark
+        ExtractBatch { columns: [], rows: [], next_watermark: "", warnings: [] }
+    }
+}

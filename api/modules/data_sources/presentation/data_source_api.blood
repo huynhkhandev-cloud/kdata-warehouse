@@ -30,6 +30,59 @@ pub struct ImportStatusBody { pub id: str, pub state: str, pub rows_loaded: i64,
 @derive(std.Json)
 pub struct SourceCreatedBody { pub id: str }
 
+@derive(std.Json)
+pub struct ConnectorCatalogBody { pub connectors: Vec<ConnectorSpec> }
+
+@derive(std.Json)
+pub struct RegisterCatalogSourceBody {
+    pub name: str,
+    pub connector_id: str,
+    pub config_json: str = "{}",
+    pub oauth_connection_id: str = "",
+    pub secret: str = "",
+}
+
+@derive(std.Json)
+pub struct TestSourceResultBody { pub ok: bool, pub message: str }
+
+@derive(std.Json)
+pub struct DiscoverBody { pub objects: Vec<DiscoveredObject> }
+
+@derive(std.Json)
+pub struct PreviewRequestBody { pub object_id: str, pub limit: u64 = 50u64 }
+
+@derive(std.Json)
+pub struct CatalogSourceBody {
+    pub id: str,
+    pub name: str,
+    pub kind: str,
+    pub connector_id: str,
+    pub endpoint: str,
+    pub config_json: str,
+    pub oauth_connection_id: str,
+    pub status: str,
+    pub last_error_class: str,
+    pub last_error_message: str,
+}
+
+@derive(std.Json)
+pub struct CatalogSourceListBody { pub data_sources: Vec<CatalogSourceBody> }
+
+@derive(std.Json)
+pub struct LandBronzeRequestBody {
+    pub object_id: str,
+    pub table_name: str,
+    pub strategy: str = "full",
+    pub watermark: str = "",
+}
+
+@derive(std.Json)
+pub struct LandBronzeResultBody {
+    pub table_name: str,
+    pub batch_id: str,
+    pub rows_loaded: i64,
+}
+
 /// Route ids 500-599 belong to data sources.
 pub const ROUTE_REGISTER_SOURCE: u32 = 500u32
 @derive(http.Query)
@@ -42,10 +95,24 @@ pub const ROUTE_DISABLE_SOURCE: u32 = 504u32
 pub const ROUTE_LIST_IMPORTS: u32 = 505u32
 pub const ROUTE_ROTATE_SECRET: u32 = 506u32
 pub const ROUTE_UPDATE_SOURCE: u32 = 507u32
+pub const ROUTE_LIST_CONNECTORS: u32 = 508u32
+pub const ROUTE_REGISTER_CATALOG_SOURCE: u32 = 509u32
+pub const ROUTE_TEST_SOURCE: u32 = 510u32
+pub const ROUTE_DISCOVER_SOURCE: u32 = 511u32
+pub const ROUTE_PREVIEW_SOURCE: u32 = 512u32
+pub const ROUTE_LIST_CATALOG_SOURCES: u32 = 513u32
+pub const ROUTE_LAND_BRONZE: u32 = 514u32
 
 pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/v1/connectors", ROUTE_LIST_CONNECTORS)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources", ROUTE_REGISTER_SOURCE)?
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/catalog", ROUTE_REGISTER_CATALOG_SOURCE)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources", ROUTE_LIST_SOURCES)?
+    b.add(.Get, "/v1/workspaces/{id}/data-sources/catalog", ROUTE_LIST_CATALOG_SOURCES)?
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/test", ROUTE_TEST_SOURCE)?
+    b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/discover", ROUTE_DISCOVER_SOURCE)?
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/preview", ROUTE_PREVIEW_SOURCE)?
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/land-bronze", ROUTE_LAND_BRONZE)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_REQUEST_IMPORT)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports", ROUTE_LIST_IMPORTS)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources/{source}/imports/{import}", ROUTE_READ_IMPORT)?
@@ -61,9 +128,82 @@ fn error_response(e: DataSourceError) -> http.Response {
 }
 
 pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.Response needs { sql.Db, std.sys.Random } {
+    if req.route_id() == ROUTE_LIST_CONNECTORS {
+        return http.Response.json(200u16, ConnectorCatalogBody { connectors: list_catalog_connectors() })
+    }
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let .Some(workspace_id) = req.param(0) else { return error_response(DataSourceError.NotFound) }
     match req.route_id() {
+        ROUTE_REGISTER_CATALOG_SOURCE => {
+            let body = try { req.json<RegisterCatalogSourceBody>()? } catch { http.Answered { answer } => return answer }
+            let id = try { register_connector_source(master_key, workspace_id, caller.user_id, body.name, body.connector_id, body.config_json, body.oauth_connection_id, body.secret)? } catch { e => return error_response(e) }
+            http.Response.json(201u16, SourceCreatedBody { id: id })
+        },
+        ROUTE_LIST_CATALOG_SOURCES => {
+            let bad = http.Response.error_json(422u16, "invalid_query", "limit and offset must be whole numbers")
+            let q = try { http.parse_query<SourcePageQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+                http.QueryError.MalformedQuery { .. } => return bad,
+                http.QueryError.MissingField { .. } => return bad,
+                http.QueryError.DuplicateField { .. } => return bad,
+                http.QueryError.InvalidField { .. } => return bad,
+            }
+            let _ = workspaces.authorize_workspace_action(workspace_id, caller.user_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+                workspaces.WorkspaceError.Forbidden => return error_response(DataSourceError.Forbidden),
+                workspaces.WorkspaceError.NotFound => return error_response(DataSourceError.NotFound),
+                _ => return error_response(DataSourceError.Storage),
+            }
+            let rows = try { list_catalog_sources_of_workspace(workspace_id)? } catch { _ => return error_response(DataSourceError.Storage) }
+            let items: Vec<CatalogSourceBody> = []
+            let at: i64 = 0
+            for r in rows {
+                if kernel.in_page(at, q.limit, q.offset) {
+                    items.push(CatalogSourceBody {
+                        id: r.id.clone(),
+                        name: r.name.clone(),
+                        kind: r.kind.clone(),
+                        connector_id: r.connector_id.clone(),
+                        endpoint: r.endpoint.clone(),
+                        config_json: r.config_json.clone(),
+                        oauth_connection_id: r.oauth_connection_id.clone(),
+                        status: r.status.clone(),
+                        last_error_class: r.last_error_class.clone(),
+                        last_error_message: r.last_error_message.clone(),
+                    })
+                }
+                at = at + 1
+            }
+            http.Response.json(200u16, CatalogSourceListBody { data_sources: items })
+        },
+        ROUTE_LAND_BRONZE => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let body = try { req.json<LandBronzeRequestBody>()? } catch { http.Answered { answer } => return answer }
+            let res = provide { StubConnectorDriver } {
+                try { land_source_bronze(master_key, workspace_id, caller.user_id, source_id, body.object_id, body.table_name, body.strategy, body.watermark)? } catch { e => return error_response(e) }
+            }
+            http.Response.json(200u16, res)
+        },
+        ROUTE_TEST_SOURCE => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let (ok, message) = provide { StubConnectorDriver } {
+                try { test_connector_source(master_key, workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
+            }
+            http.Response.json(200u16, TestSourceResultBody { ok: ok, message: message })
+        },
+        ROUTE_DISCOVER_SOURCE => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let objects = provide { StubConnectorDriver } {
+                try { discover_connector_source(master_key, workspace_id, caller.user_id, source_id)? } catch { e => return error_response(e) }
+            }
+            http.Response.json(200u16, DiscoverBody { objects: objects })
+        },
+        ROUTE_PREVIEW_SOURCE => {
+            let .Some(source_id) = req.param(1) else { return error_response(DataSourceError.NotFound) }
+            let body = try { req.json<PreviewRequestBody>()? } catch { http.Answered { answer } => return answer }
+            let res = provide { StubConnectorDriver } {
+                try { preview_connector_source(master_key, workspace_id, caller.user_id, source_id, body.object_id, body.limit)? } catch { e => return error_response(e) }
+            }
+            http.Response.json(200u16, res)
+        },
         ROUTE_REGISTER_SOURCE => {
             let body = try { req.json<RegisterSourceBody>()? } catch { http.Answered { answer } => return answer }
             let id = try { register_data_source(master_key, workspace_id, caller.user_id, body.name, body.kind, body.endpoint, body.secret)? } catch { e => return error_response(e) }

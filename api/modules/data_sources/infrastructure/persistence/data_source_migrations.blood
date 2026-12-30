@@ -40,3 +40,28 @@ pub fn data_source_migrations() -> Vec<sql.Migration> {
 pub fn data_source_import_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026122728, name: "data_sources_create_imports", up: MIGRATION_IMPORTS.clone() }]
 }
+
+// ADR-039: extend data_sources.sources with catalog connector_id, validated config_json,
+// expanded status lifecycle (connected -> needs_attention -> disabled, keeping active for compatibility),
+// and last_error_class/message without losing existing rows.
+const MIGRATION_CATALOG: str = r#"
+ALTER TABLE data_sources.sources DROP CONSTRAINT IF EXISTS sources_kind_check;
+ALTER TABLE data_sources.sources ADD CONSTRAINT sources_kind_check CHECK (
+    kind IN ('postgres', 'csv', 'http_json', 'google_sheets', 'firebase', 'google_ads', 'meta_ads', 'tiktok_ads')
+);
+ALTER TABLE data_sources.sources DROP CONSTRAINT IF EXISTS sources_status_check;
+ALTER TABLE data_sources.sources ADD CONSTRAINT sources_status_check CHECK (
+    status IN ('active', 'connected', 'needs_attention', 'disabled')
+);
+ALTER TABLE data_sources.sources ADD COLUMN IF NOT EXISTS connector_id text NOT NULL DEFAULT '';
+ALTER TABLE data_sources.sources ADD COLUMN IF NOT EXISTS config_json text NOT NULL DEFAULT '{}';
+ALTER TABLE data_sources.sources ADD COLUMN IF NOT EXISTS oauth_connection_id text NOT NULL DEFAULT '';
+ALTER TABLE data_sources.sources ADD COLUMN IF NOT EXISTS last_error_class text NOT NULL DEFAULT '';
+ALTER TABLE data_sources.sources ADD COLUMN IF NOT EXISTS last_error_message text NOT NULL DEFAULT '';
+ALTER TABLE data_sources.sources ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+UPDATE data_sources.sources SET connector_id = kind WHERE connector_id = '';
+"#
+
+pub fn data_source_catalog_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123003, name: "data_sources_add_catalog_fields", up: MIGRATION_CATALOG.clone() }]
+}

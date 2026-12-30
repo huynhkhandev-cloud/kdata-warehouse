@@ -1,0 +1,114 @@
+namespace oauth;
+
+@derive(std.Json)
+pub struct StartOAuthBody {
+    pub provider: str,
+    pub return_to: str = "/sources",
+}
+
+@derive(http.Query)
+pub struct OAuthCallbackQuery {
+    pub state: str,
+    pub code: str,
+}
+
+@derive(std.Json)
+pub struct ConnectionListBody {
+    pub connections: Vec<ConnectionSummaryBody>,
+}
+
+@derive(std.Json)
+pub struct ConnectionSummaryBody {
+    pub id: str,
+    pub provider: str,
+    pub account_label: str,
+    pub scopes: str,
+    pub status: str,
+    pub last_error: str,
+}
+
+/// Route ids 1500-1599 belong to OAuth.
+pub const ROUTE_OAUTH_START: u32 = 1500u32
+pub const ROUTE_OAUTH_CALLBACK: u32 = 1501u32
+pub const ROUTE_OAUTH_LIST: u32 = 1502u32
+pub const ROUTE_OAUTH_REVOKE: u32 = 1503u32
+
+pub fn register_oauth_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/data-sources/oauth/start", ROUTE_OAUTH_START)?
+    b.add(.Get, "/v1/oauth/{provider}/callback", ROUTE_OAUTH_CALLBACK)?
+    b.add(.Get, "/v1/workspaces/{id}/oauth/connections", ROUTE_OAUTH_LIST)?
+    b.add(.Delete, "/v1/workspaces/{id}/oauth/connections/{connection}", ROUTE_OAUTH_REVOKE)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 1500u32 && route_id < 1600u32 }
+
+fn error_response(e: OAuthError) -> http.Response {
+    http.Response.error_json(oauth_http_status(e), "oauth_error", "oauth request failed")
+}
+
+/// Default production stub when provider OAuth credentials are not registered on this host.
+/// Returns `NotConfigured` cleanly until platform operator registers the OAuth app and sets env vars.
+pub layer UnconfiguredOAuthClient: OAuthProviderClient {
+    fn exchange_code(provider: str, code: str, code_verifier: str, redirect_uri: str) -> OAuthTokenSet fails { OAuthError } {
+        let _ = provider; let _ = code; let _ = code_verifier; let _ = redirect_uri
+        fail OAuthError.NotConfigured
+    }
+    fn refresh_token(provider: str, refresh_token: str) -> OAuthTokenSet fails { OAuthError } {
+        let _ = provider; let _ = refresh_token
+        fail OAuthError.NotConfigured
+    }
+}
+
+pub fn handle_oauth_request(
+    req: http.Request,
+    master_key: [u8],
+) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Env, OAuthProviderClient } {
+    match req.route_id() {
+        ROUTE_OAUTH_START => {
+            let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+            let .Some(workspace_id) = req.param(0) else { return error_response(OAuthError.NotFound) }
+            let body = try { req.json<StartOAuthBody>()? } catch { http.Answered { answer } => return answer }
+            let provider = try { parse_provider(body.provider)? } catch { e => return error_response(e) }
+            let env_prefix = provider_env_prefix(provider)
+            let client_id = std.sys.Env.var("${env_prefix}_CLIENT_ID") ?? ""
+            let base_url = std.sys.Env.var("KDATA_PUBLIC_API_URL") ?? "http://localhost:8080"
+            let redirect_uri = "${base_url}/v1/oauth/${provider_id_name(provider)}/callback"
+            let res = try { start_oauth_flow(workspace_id, caller.user_id, body.provider, client_id, redirect_uri, body.return_to)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, res)
+        },
+        ROUTE_OAUTH_CALLBACK => {
+            let .Some(provider_text) = req.param(0) else { return error_response(OAuthError.UnsupportedProvider) }
+            let q = try { http.parse_query<OAuthCallbackQuery>(std.text.from_utf8_lossy(req.query()))? } catch {
+                http.QueryError.MalformedQuery { .. } => return error_response(OAuthError.InvalidState),
+                http.QueryError.MissingField { .. } => return error_response(OAuthError.InvalidState),
+                http.QueryError.DuplicateField { .. } => return error_response(OAuthError.InvalidState),
+                http.QueryError.InvalidField { .. } => return error_response(OAuthError.InvalidState),
+            }
+            let res = try { complete_oauth_callback(master_key, provider_text, q.state, q.code)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, res)
+        },
+        ROUTE_OAUTH_LIST => {
+            let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+            let .Some(workspace_id) = req.param(0) else { return error_response(OAuthError.NotFound) }
+            let _ = workspaces.authorize_workspace_action(workspace_id, caller.user_id, workspaces.WorkspacePermission.ViewWorkspace) catch {
+                workspaces.WorkspaceError.Forbidden => return error_response(OAuthError.Forbidden),
+                workspaces.WorkspaceError.NotFound => return error_response(OAuthError.NotFound),
+                _ => return error_response(OAuthError.Storage),
+            }
+            let rows = try { list_workspace_connections(workspace_id)? } catch { _ => return error_response(OAuthError.Storage) }
+            let items: Vec<ConnectionSummaryBody> = []
+            for r in rows {
+                items.push(ConnectionSummaryBody { id: r.id.clone(), provider: r.provider.clone(), account_label: r.account_label.clone(), scopes: r.scopes.clone(), status: r.status.clone(), last_error: r.last_error.clone() })
+            }
+            http.Response.json(200u16, ConnectionListBody { connections: items })
+        },
+        ROUTE_OAUTH_REVOKE => {
+            let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+            let .Some(workspace_id) = req.param(0) else { return error_response(OAuthError.NotFound) }
+            let .Some(conn_id) = req.param(1) else { return error_response(OAuthError.NotFound) }
+            try { revoke_oauth_connection(workspace_id, caller.user_id, conn_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

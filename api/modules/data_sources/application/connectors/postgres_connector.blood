@@ -1,0 +1,138 @@
+namespace data_sources;
+
+/// Validated PostgreSQL connector form configuration. SSL defaults to `require`.
+@derive(std.Json)
+pub struct PostgresConfig {
+    pub host: str,
+    pub port: i64 = 5432,
+    pub database: str,
+    pub username: str,
+    pub ssl_mode: str = "require",
+}
+
+/// Validates a PostgreSQL connector config: blocks SSRF hosts (loopback, link-local,
+/// private RFC1918, metadata, internal names), validates port, and enforces SSL default.
+pub fn validate_postgres_config(config_json: str) -> PostgresConfig fails { ConnectorErrorClass } {
+    let cfg = std.json.decode<PostgresConfig>(config_json) catch { _ => fail ConnectorErrorClass.Config }
+    let host = cfg.host.trim().lower()
+    if host.len() == 0 || kernel.host_is_forbidden(host) {
+        fail ConnectorErrorClass.Config
+    }
+    if cfg.port < 1 || cfg.port > 65535 { fail ConnectorErrorClass.Config }
+    if cfg.database.trim().len() == 0 || cfg.username.trim().len() == 0 { fail ConnectorErrorClass.Config }
+    if cfg.ssl_mode != "require" && cfg.ssl_mode != "verify-full" && cfg.ssl_mode != "disable" {
+        fail ConnectorErrorClass.Config
+    }
+    PostgresConfig {
+        host: host,
+        port: cfg.port,
+        database: cfg.database.trim(),
+        username: cfg.username.trim(),
+        ssl_mode: cfg.ssl_mode,
+    }
+}
+
+/// Maps external PostgreSQL data types into KData platform warehouse types.
+pub fn map_postgres_type(pg_type: str) -> str {
+    let low = pg_type.trim().lower()
+    if low == "smallint" || low == "integer" || low == "int" || low == "int2" || low == "int4" { return "integer" }
+    if low == "bigint" || low == "int8" || low == "bigserial" { return "bigint" }
+    if low == "numeric" || low == "decimal" || low == "real" || low == "double precision" || low == "float4" || low == "float8" { return "decimal" }
+    if low == "boolean" || low == "bool" { return "boolean" }
+    if low.starts_with("timestamp") || low == "date" { return "timestamp" }
+    if low == "json" || low == "jsonb" { return "jsonb" }
+    if low == "uuid" { return "uuid" }
+    "text"
+}
+
+/// Builds the read-only extraction SQL statement (enforces read-only session in caller).
+pub fn build_postgres_extract_sql(
+    schema_name: str,
+    table_name: str,
+    watermark_column: str,
+    watermark_value: str,
+) -> str fails { ConnectorErrorClass } {
+    if !warehouse.is_valid_pg_ident(schema_name) || !warehouse.is_valid_pg_ident(table_name) {
+        fail ConnectorErrorClass.Config
+    }
+    if watermark_column.len() == 0 {
+        return "SELECT * FROM \"${schema_name}\".\"${table_name}\""
+    }
+    if !warehouse.is_valid_pg_ident(watermark_column) { fail ConnectorErrorClass.Config }
+    if watermark_value.len() == 0 {
+        return "SELECT * FROM \"${schema_name}\".\"${table_name}\" ORDER BY \"${watermark_column}\" ASC"
+    }
+    let escaped = watermark_value.replace("'", "''")
+    "SELECT * FROM \"${schema_name}\".\"${table_name}\" WHERE \"${watermark_column}\" > '${escaped}' ORDER BY \"${watermark_column}\" ASC"
+}
+
+/// Escapes a SQL string literal safely for bronze append-only inserts.
+pub fn sql_quote_literal(raw: str) -> str {
+    "'${raw.replace("'", "''")}'"
+}
+
+/// Sanitizes an arbitrary source/object identifier into a safe PostgreSQL table name.
+pub fn sanitize_bronze_table_name(source_id: str, object_id: str) -> str {
+    let raw = "brz_${source_id}_${object_id}".lower()
+    let out: Vec<u8> = []
+    let n = raw.len()
+    let i: u64 = 0
+    while i < n && out.len() < 56 {
+        let b = raw.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        out.push(if ok { b } else { 95u8 })
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Creates/ensures the tenant-isolated bronze table (`bronzes.<table_name>`) with ADR-040
+/// metadata columns (`_batch_id`, `_source_id`, `_ingested_at`, `_op`) and appends `rows`
+/// via the `kdata_ingest` gateway role. Append-only; never mutates existing bronze rows.
+pub fn land_rows_in_bronze(
+    workspace_id: str,
+    source_id: str,
+    batch_id: str,
+    table_name: str,
+    columns: Vec<DiscoveredColumn>,
+    rows: Vec<Vec<str>>,
+    op: str,
+) -> i64 needs { sql.Db } fails { warehouse.WarehouseError } {
+    let safe_table = if warehouse.is_valid_pg_ident(table_name) { table_name } else { sanitize_bronze_table_name(source_id, table_name) }
+    let tcols: Vec<warehouse.TenantColumn> = [
+        warehouse.TenantColumn { name: "_batch_id", type_name: "text", nullable: false },
+        warehouse.TenantColumn { name: "_source_id", type_name: "text", nullable: false },
+        warehouse.TenantColumn { name: "_ingested_at", type_name: "timestamp", nullable: false },
+        warehouse.TenantColumn { name: "_op", type_name: "text", nullable: false },
+        warehouse.TenantColumn { name: "_row_seq", type_name: "bigint", nullable: false },
+    ]
+    for col in columns {
+        if warehouse.is_valid_pg_ident(col.name) && col.name != "tenant_id" && !col.name.starts_with("_") {
+            tcols.push(warehouse.TenantColumn { name: col.name.clone(), type_name: col.type_name.clone(), nullable: true })
+        }
+    }
+    warehouse.create_tenant_table("bronzes", safe_table, tcols, ["_batch_id", "_row_seq"], ["_source_id"])?
+    let _ = warehouse.ensure_tenant_partition(workspace_id, "bronzes", safe_table)?
+    let .Some(canon) = warehouse.canonical_tenant_uuid(workspace_id) else { fail warehouse.WarehouseError.RowRejected }
+    let safe_op = if op == "upsert" || op == "delete" { op } else { "insert" }
+    let loaded: i64 = 0
+    for r in rows {
+        loaded = loaded + 1
+        let col_names = "tenant_id, _batch_id, _source_id, _ingested_at, _op, _row_seq"
+        let vals = "'${canon}'::uuid, ${sql_quote_literal(batch_id)}, ${sql_quote_literal(source_id)}, now(), ${sql_quote_literal(safe_op)}, ${loaded}"
+        let ci: u64 = 0
+        for col in columns {
+            if warehouse.is_valid_pg_ident(col.name) && col.name != "tenant_id" && !col.name.starts_with("_") {
+                col_names = "${col_names}, \"${col.name}\""
+                let cell = if ci < r.len() { r[ci] } else { "" }
+                vals = "${vals}, ${sql_quote_literal(cell)}"
+            }
+            ci = ci + 1
+        }
+        let stmt = "INSERT INTO bronzes.${safe_table} (${col_names}) VALUES (${vals})"
+        let _ = warehouse.with_tenant_exec(workspace_id, warehouse.WarehouseLayer.Bronzes, warehouse.TenantAccess.Ingest, stmt) catch {
+            _ => fail warehouse.WarehouseError.Storage,
+        }
+    }
+    loaded
+}

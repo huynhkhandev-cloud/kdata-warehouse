@@ -1,0 +1,84 @@
+namespace oauth;
+
+layer FakeOAuthOk: OAuthProviderClient {
+    fn exchange_code(provider: str, code: str, code_verifier: str, redirect_uri: str) -> OAuthTokenSet fails { OAuthError } {
+        let _ = redirect_uri
+        if code != "good-code" || code_verifier.len() < 32 { fail OAuthError.TokenExchangeFailed }
+        OAuthTokenSet {
+            access_token: "acc-${provider}-1",
+            refresh_token: "ref-${provider}-1",
+            expires_in_seconds: 3600,
+            account_label: "analyst@kworks.example",
+            scopes: "read",
+        }
+    }
+    fn refresh_token(provider: str, refresh_token: str) -> OAuthTokenSet fails { OAuthError } {
+        if refresh_token == "revoked-token" { fail OAuthError.RefreshFailed }
+        OAuthTokenSet {
+            access_token: "acc-${provider}-refreshed",
+            refresh_token: "ref-${provider}-2",
+            expires_in_seconds: 3600,
+            account_label: "analyst@kworks.example",
+            scopes: "read",
+        }
+    }
+}
+
+test "PKCE S256 challenge and authorize URL generation" {
+    let challenge = pkce_s256_challenge("verifier-sample-1234567890")
+    assert challenge.len() == 43
+    assert !challenge.contains("=")
+    assert !challenge.contains("+")
+    assert !challenge.contains("/")
+    let url = build_authorize_url(OAuthProvider.GoogleSheets, "cid-1", "http://localhost:8080/cb", "st-1", challenge)
+    assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?")
+    assert url.contains("code_challenge_method=S256")
+    assert url.contains("state=st-1")
+    assert url.contains("drive.readonly")
+    assert url.contains("spreadsheets.readonly")
+}
+
+test "OAuth flow seals tokens, rejects replayed state, refreshes expired tokens, and marks needs_attention on failure" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live, FakeOAuthOk } {
+            let key = [3u8; 32]
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "OAuthWS", "oauth-${tag}")?
+
+            let started = start_oauth_flow(ws, owner, "google_sheets", "client-123", "http://localhost:8080/v1/oauth/google_sheets/callback", "/sources")?
+            assert started.authorize_url.contains("client-123")
+
+            let completed = complete_oauth_callback(key, "google_sheets", started.state, "good-code")?
+            assert completed.account_label == "analyst@kworks.example"
+
+            // Replayed state is rejected.
+            let replay = try { let _ = complete_oauth_callback(key, "google_sheets", started.state, "good-code")?; OAuthError.Internal } catch { e => e }
+            assert replay == OAuthError.InvalidState
+
+            // Stored token is sealed, never plaintext.
+            let .Some(row) = find_connection(ws, completed.connection_id)? else { assert false; return }
+            assert !row.sealed_access_token.contains("acc-google_sheets")
+            assert !row.sealed_refresh_token.contains("ref-google_sheets")
+
+            // Fresh token is returned directly.
+            let t1 = get_valid_access_token(key, ws, completed.connection_id)?
+            assert t1 == "acc-google_sheets-1"
+
+            // Force expiration -> automatic refresh succeeds and re-seals.
+            let _ = sql"UPDATE oauth.connections SET expires_at = now() - interval '5 minutes' WHERE id = ${completed.connection_id}".exec()?
+            let t2 = get_valid_access_token(key, ws, completed.connection_id)?
+            assert t2 == "acc-google_sheets-refreshed"
+
+            // Revoked refresh token -> moves connection to needs_attention and audits.
+            let aad = "${ws}|${completed.connection_id}"
+            let sealed_bad = kernel.seal_secret(key, aad, "revoked-token")?
+            let _ = sql"UPDATE oauth.connections SET expires_at = now() - interval '5 minutes', sealed_refresh_token = $sealed_bad WHERE id = ${completed.connection_id}".exec()?
+            let failed = try { let _ = get_valid_access_token(key, ws, completed.connection_id)?; OAuthError.Internal } catch { e => e }
+            assert failed == OAuthError.RefreshFailed
+            let .Some(after) = find_connection(ws, completed.connection_id)? else { assert false; return }
+            assert after.status == "needs_attention"
+        }
+    }
+}

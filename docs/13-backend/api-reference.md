@@ -79,7 +79,7 @@ Bodies and query structs:
 | `WorkspaceListBody` | `workspaces: Vec<WorkspaceBody>` |
 | `AddMemberBody` | `user_id: str, role: str` |
 | `ChangeRoleBody` | `role: str` |
-| `MemberBody` | `user_id: str, role: str` |
+| `MemberBody` | `user_id: str, role: str, display_name: str, email: str` |
 | `MemberListBody` | `members: Vec<MemberBody>` |
 | `RenameBody` | `name: str` |
 | `TransferBody` | `user_id: str` |
@@ -183,6 +183,22 @@ Bodies and query structs:
 | GET | `/v1/workspaces/{id}/data-sources/{source}/imports` | 505 |
 | PUT | `/v1/workspaces/{id}/data-sources/{source}/secret` | 506 |
 | PUT | `/v1/workspaces/{id}/data-sources/{source}` | 507 |
+| GET | `/v1/connectors` | 508 |
+| POST | `/v1/workspaces/{id}/data-sources/catalog` | 509 |
+| POST | `/v1/workspaces/{id}/data-sources/{source}/test` | 510 |
+| GET | `/v1/workspaces/{id}/data-sources/{source}/discover` | 511 |
+| POST | `/v1/workspaces/{id}/data-sources/{source}/preview` | 512 |
+| GET | `/v1/workspaces/{id}/data-sources/catalog` | 513 |
+| POST | `/v1/workspaces/{id}/data-sources/{source}/land-bronze` | 514 |
+
+## OAuth connections (data sources)
+
+| Method | Path | Route id |
+|---|---|---|
+| POST | `/v1/workspaces/{id}/data-sources/oauth/start` | 1500 |
+| GET | `/v1/oauth/{provider}/callback` | 1501 |
+| GET | `/v1/workspaces/{id}/oauth/connections` | 1502 |
+| DELETE | `/v1/workspaces/{id}/oauth/connections/{connection}` | 1503 |
 
 Bodies and query structs:
 

@@ -1,0 +1,175 @@
+namespace data_sources;
+
+layer FakeOkDriver: ConnectorDriver {
+    fn test_connection(connector_id: str, config_json: str, secret: str) -> bool fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret
+        true
+    }
+    fn discover(connector_id: str, config_json: str, secret: str) -> Vec<DiscoveredObject> fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret
+        [DiscoveredObject {
+            id: "public.orders",
+            schema_name: "public",
+            name: "orders",
+            kind: "table",
+            columns: [
+                DiscoveredColumn { name: "order_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "amount", type_name: "decimal", nullable: true },
+            ],
+        }]
+    }
+    fn preview(connector_id: str, config_json: str, secret: str, object_id: str, max_rows: u64) -> PreviewResult fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = max_rows
+        PreviewResult {
+            columns: [
+                DiscoveredColumn { name: "order_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "amount", type_name: "decimal", nullable: true },
+            ],
+            rows: [["o-1", "42.5"]],
+            warnings: [],
+        }
+    }
+    fn extract(connector_id: str, config_json: str, secret: str, object_id: str, strategy: str, watermark: str) -> ExtractBatch fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = strategy; let _ = watermark
+        ExtractBatch {
+            columns: [
+                DiscoveredColumn { name: "order_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "amount", type_name: "decimal", nullable: true },
+            ],
+            rows: [["o-1", "42.5"], ["o-2", "99.0"]],
+            next_watermark: "2026-12-30T00:00:00Z",
+            warnings: [],
+        }
+    }
+}
+
+layer FakeAuthFailDriver: ConnectorDriver {
+    fn test_connection(connector_id: str, config_json: str, secret: str) -> bool fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret
+        fail ConnectorErrorClass.Auth
+    }
+    fn discover(connector_id: str, config_json: str, secret: str) -> Vec<DiscoveredObject> fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret
+        fail ConnectorErrorClass.Auth
+    }
+    fn preview(connector_id: str, config_json: str, secret: str, object_id: str, max_rows: u64) -> PreviewResult fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = max_rows
+        fail ConnectorErrorClass.Auth
+    }
+    fn extract(connector_id: str, config_json: str, secret: str, object_id: str, strategy: str, watermark: str) -> ExtractBatch fails { ConnectorErrorClass } {
+        let _ = connector_id; let _ = config_json; let _ = secret; let _ = object_id; let _ = strategy; let _ = watermark
+        fail ConnectorErrorClass.Auth
+    }
+}
+
+test "source catalog lists all 8 connectors with no secrets" {
+    let all = list_catalog_connectors()
+    assert all.len() == 8
+    let encoded = std.json.encode(all)
+    assert encoded.contains("postgres")
+    assert encoded.contains("google_sheets")
+    assert encoded.contains("firebase")
+    assert encoded.contains("google_ads")
+    assert encoded.contains("meta_ads")
+    assert encoded.contains("tiktok_ads")
+    assert encoded.contains("csv")
+    assert encoded.contains("http_json")
+    assert find_connector_spec("google_sheets") is Option.Some { .. }
+    assert !(find_connector_spec("nonexistent") is Option.Some { .. })
+}
+
+test "postgres config enforces SSRF deny-list, SSL default, type mapping, and watermark SQL" {
+    let ok = try { validate_postgres_config(r#"{"host":"db.customer.example.com","port":5432,"database":"analytics","username":"reader"}"#)?; true } catch { ConnectorErrorClass.Config => false, ConnectorErrorClass.Auth => false, ConnectorErrorClass.Transient => false, ConnectorErrorClass.RateLimited => false, ConnectorErrorClass.SourceSchemaChanged => false, ConnectorErrorClass.Fatal => false }
+    assert ok
+    let bad_hosts: Vec<str> = [
+        r#"{"host":"127.0.0.1","port":5432,"database":"d","username":"u"}"#,
+        r#"{"host":"169.254.169.254","port":5432,"database":"d","username":"u"}"#,
+        r#"{"host":"10.0.0.5","port":5432,"database":"d","username":"u"}"#,
+        r#"{"host":"192.168.1.10","port":5432,"database":"d","username":"u"}"#,
+        r#"{"host":"localhost","port":5432,"database":"d","username":"u"}"#,
+        r#"{"host":"pg.internal","port":5432,"database":"d","username":"u"}"#,
+    ]
+    for cfg in bad_hosts {
+        let rejected = try { let _ = validate_postgres_config(cfg)?; false } catch { ConnectorErrorClass.Config => true, ConnectorErrorClass.Auth => false, ConnectorErrorClass.Transient => false, ConnectorErrorClass.RateLimited => false, ConnectorErrorClass.SourceSchemaChanged => false, ConnectorErrorClass.Fatal => false }
+        assert rejected
+    }
+    assert map_postgres_type("int4") == "integer"
+    assert map_postgres_type("numeric") == "decimal"
+    assert map_postgres_type("timestamptz") == "timestamp"
+    assert map_postgres_type("jsonb") == "jsonb"
+    assert map_postgres_type("uuid") == "uuid"
+    assert map_postgres_type("varchar") == "text"
+    let q = build_postgres_extract_sql("public", "orders", "updated_at", "2026-12-01")?
+    assert q == "SELECT * FROM \"public\".\"orders\" WHERE \"updated_at\" > '2026-12-01' ORDER BY \"updated_at\" ASC"
+}
+
+test "google sheets header detection and type inference emit warnings for mixed columns" {
+    let rows: Vec<Vec<str>> = [
+        ["Order ID", "Amount", "Note"],
+        ["A1", "10", "ok"],
+        ["A2", "oops", "check"],
+    ]
+    assert detect_header_row(rows) == 0
+    let (cols, warnings) = infer_sheet_schema(["Order ID", "Amount", "Note"], [["A1", "10", "ok"], ["A2", "oops", "check"]])
+    assert cols.len() == 3
+    assert cols[1].type_name == "text"
+    assert warnings.len() == 1
+    assert warnings[0].contains("amount")
+}
+
+test "catalog source seals secret, pauses pipeline on auth failure, and isolates bronze rows across tenants" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let key = [5u8; 32]
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws_a = workspaces.create_workspace(owner, "CatA", "cata-${tag}")?
+            let ws_b = workspaces.create_workspace(owner, "CatB", "catb-${tag}")?
+
+            let src_a = register_connector_source(key, ws_a, owner, "Sheets A", "google_sheets", r#"{"spreadsheet_id":"sp1","tab_name":"Orders"}"#, "", "super-secret-oauth-tok")?
+            let src_b = register_connector_source(key, ws_b, owner, "Sheets B", "google_sheets", r#"{"spreadsheet_id":"sp2","tab_name":"Orders"}"#, "", "other-secret-tok")?
+
+            // Secret never appears in list response or audit detail.
+            let list_a = list_catalog_sources_of_workspace(ws_a)?
+            assert list_a.len() == 1
+            assert !std.json.encode(list_a).contains("super-secret-oauth-tok")
+            for ev in audit.list_events_for_reader(ws_a, 50)? {
+                assert !ev.detail.contains("super-secret-oauth-tok")
+            }
+
+            // Land rows into a shared bronze table from both workspaces and verify RLS isolation.
+            let shared_tbl = "brz_iso_test"
+            let landed_a = provide { FakeOkDriver } {
+                land_source_bronze(key, ws_a, owner, src_a, "public.orders", shared_tbl, "full", "")?
+            }
+            let landed_b = provide { FakeOkDriver } {
+                land_source_bronze(key, ws_b, owner, src_b, "public.orders", shared_tbl, "full", "")?
+            }
+            assert landed_a.rows_loaded == 2
+            assert landed_b.rows_loaded == 2
+            let count_a = warehouse.with_tenant_scalar_i64(ws_a, warehouse.WarehouseLayer.Bronzes, warehouse.TenantAccess.ReadOnly, "SELECT count(*) FROM bronzes.${shared_tbl}")?
+            let count_b = warehouse.with_tenant_scalar_i64(ws_b, warehouse.WarehouseLayer.Bronzes, warehouse.TenantAccess.ReadOnly, "SELECT count(*) FROM bronzes.${shared_tbl}")?
+            assert count_a == 2
+            assert count_b == 2
+
+            // Auth failure moves source to needs_attention and pauses referencing pipeline schedules.
+            let pipe_id = "p_${tag}"
+            let _ = sql"INSERT INTO pipelines.pipelines (id, workspace_id, name, source_id, created_by) VALUES ($pipe_id, $ws_a, 'sync_orders', $src_a, $owner)".exec()?
+            let _ = sql"INSERT INTO pipelines.schedules (pipeline_id, workspace_id, set_by, interval_seconds, next_run_at, enabled) VALUES ($pipe_id, $ws_a, $owner, 300, now() + interval '5 minutes', true)".exec()?
+            let (ok, msg) = provide { FakeAuthFailDriver } {
+                test_connector_source(key, ws_a, owner, src_a)?
+            }
+            assert !ok
+            assert msg.contains("Google")
+            let .Some(after_src) = find_catalog_source(ws_a, src_a)? else { assert false; return }
+            assert after_src.status == "needs_attention"
+            let sched_enabled = sql"SELECT enabled FROM pipelines.schedules WHERE pipeline_id = $pipe_id".scalar<bool>()?
+            assert !sched_enabled
+
+            // Clean up test rows in bronze table.
+            let _ = warehouse.drop_tenant_partitions(ws_a)?
+            let _ = warehouse.drop_tenant_partitions(ws_b)?
+        }
+    }
+}

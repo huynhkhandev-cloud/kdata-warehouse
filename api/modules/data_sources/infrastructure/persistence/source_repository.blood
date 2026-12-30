@@ -48,3 +48,55 @@ pub fn update_source_details(workspace_id: str, id: str, name: str, endpoint: st
     let changed = sql"UPDATE data_sources.sources SET name = $name, endpoint = $endpoint WHERE workspace_id = $workspace_id AND id = $id AND status = 'active'".exec()?
     changed == 1
 }
+
+@derive(std.Json, sql.Row)
+pub struct CatalogSourceRecord {
+    pub id: str,
+    pub name: str,
+    pub kind: str,
+    pub connector_id: str,
+    pub endpoint: str,
+    pub config_json: str,
+    pub oauth_connection_id: str,
+    pub status: str,
+    pub last_error_class: str,
+    pub last_error_message: str,
+}
+
+pub fn insert_catalog_source(
+    id: str,
+    workspace_id: str,
+    name: str,
+    connector_id: str,
+    config_json: str,
+    oauth_connection_id: str,
+    sealed_secret: str,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO data_sources.sources (id, workspace_id, name, kind, connector_id, endpoint, config_json, oauth_connection_id, sealed_secret, status) VALUES ($id, $workspace_id, $name, $connector_id, $connector_id, '', $config_json, $oauth_connection_id, $sealed_secret, 'connected')".exec()?
+}
+
+pub fn find_catalog_source(workspace_id: str, id: str) -> Option<CatalogSourceRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, kind, connector_id, endpoint, config_json, oauth_connection_id, status, last_error_class, last_error_message FROM data_sources.sources WHERE workspace_id = $workspace_id AND id = $id".query_opt<CatalogSourceRecord>()?
+}
+
+pub fn list_catalog_sources_of_workspace(workspace_id: str) -> Vec<CatalogSourceRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, kind, connector_id, endpoint, config_json, oauth_connection_id, status, last_error_class, last_error_message FROM data_sources.sources WHERE workspace_id = $workspace_id ORDER BY name".query_as<CatalogSourceRecord>()?
+}
+
+/// Moves a source into `needs_attention` (e.g. expired OAuth token or revoked key) and stores
+/// a plain-language message. Never stores raw credentials.
+pub fn set_source_needs_attention(
+    workspace_id: str,
+    id: str,
+    error_class: str,
+    plain_message: str,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE data_sources.sources SET status = 'needs_attention', last_error_class = $error_class, last_error_message = $plain_message, updated_at = now() WHERE workspace_id = $workspace_id AND id = $id AND status <> 'disabled'".exec()?
+    changed == 1
+}
+
+/// Marks a source `connected` again after a successful reconnect/test.
+pub fn clear_source_attention(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE data_sources.sources SET status = 'connected', last_error_class = '', last_error_message = '', updated_at = now() WHERE workspace_id = $workspace_id AND id = $id AND status <> 'disabled'".exec()?
+    changed == 1
+}

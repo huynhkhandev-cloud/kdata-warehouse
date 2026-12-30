@@ -1,0 +1,134 @@
+namespace oauth;
+
+@derive(std.Json)
+pub struct OAuthStartResult {
+    pub authorize_url: str,
+    pub state: str,
+    pub provider: str,
+}
+
+@derive(std.Json)
+pub struct OAuthCallbackResult {
+    pub connection_id: str,
+    pub workspace_id: str,
+    pub provider: str,
+    pub account_label: str,
+    pub return_to: str,
+}
+
+fn sanitize_return_to(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("/") && !trimmed.starts_with("//") { return trimmed }
+    "/sources"
+}
+
+fn authorize_edit(workspace_id: str, actor_id: str) -> () needs { sql.Db } fails { OAuthError } {
+    let _ = workspaces.authorize_workspace_action(workspace_id, actor_id, workspaces.WorkspacePermission.EditContent) catch {
+        workspaces.WorkspaceError.Forbidden => fail OAuthError.Forbidden,
+        workspaces.WorkspaceError.NotFound => fail OAuthError.NotFound,
+        _ => fail OAuthError.Storage,
+    }
+}
+
+/// Starts an OAuth 2.0 + PKCE authorization flow for a workspace data source.
+/// Provider client id comes from environment config; callers never handle raw client secrets.
+pub fn start_oauth_flow(
+    workspace_id: str,
+    actor_id: str,
+    provider_text: str,
+    client_id: str,
+    redirect_uri: str,
+    return_to: str,
+) -> OAuthStartResult needs { sql.Db, std.sys.Random } fails { OAuthError } {
+    authorize_edit(workspace_id, actor_id)?
+    let provider = parse_provider(provider_text)?
+    if client_id.trim().len() == 0 { fail OAuthError.NotConfigured }
+    let state = kernel.new_secret_token() catch { _ => fail OAuthError.Internal }
+    let verifier = kernel.new_secret_token() catch { _ => fail OAuthError.Internal }
+    let challenge = pkce_s256_challenge(verifier)
+    let safe_return = sanitize_return_to(return_to)
+    let pname = provider_id_name(provider)
+    insert_oauth_session(state, workspace_id, actor_id, pname, verifier, redirect_uri, safe_return) catch {
+        _ => fail OAuthError.Storage,
+    }
+    let url = build_authorize_url(provider, client_id, redirect_uri, state, challenge)
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "oauth.start", target: pname.clone(), detail: "" }) catch { _ => fail OAuthError.Storage }
+    OAuthStartResult { authorize_url: url, state: state, provider: pname }
+}
+
+/// Completes the OAuth callback: verifies state (single-use, unexpired), exchanges the
+/// authorization code using the stored PKCE verifier, seals both tokens with the workspace
+/// and connection IDs as AAD, and records an audit event without leaking any token value.
+pub fn complete_oauth_callback(
+    master_key: [u8],
+    provider_text: str,
+    state: str,
+    code: str,
+) -> OAuthCallbackResult needs { sql.Db, std.sys.Random, OAuthProviderClient } fails { OAuthError } {
+    let provider = parse_provider(provider_text)?
+    let pname = provider_id_name(provider)
+    let found = find_oauth_session(state) catch { _ => fail OAuthError.Storage }
+    let .Some(session) = found else { fail OAuthError.InvalidState }
+    if session.provider != pname { fail OAuthError.InvalidState }
+    if session.consumed { fail OAuthError.InvalidState }
+    if session.expired { fail OAuthError.StateExpired }
+    let consumed = mark_session_consumed(state) catch { _ => fail OAuthError.Storage }
+    if !consumed { fail OAuthError.InvalidState }
+    let tokens = OAuthProviderClient.exchange_code(pname, code, session.code_verifier, session.redirect_uri)?
+    let conn_id = kernel.new_identifier() catch { _ => fail OAuthError.Internal }
+    let aad = "${session.workspace_id}|${conn_id}"
+    let sealed_access = kernel.seal_secret(master_key, aad, tokens.access_token) catch { _ => fail OAuthError.Internal }
+    let sealed_refresh = kernel.seal_secret(master_key, aad, tokens.refresh_token) catch { _ => fail OAuthError.Internal }
+    insert_connection(conn_id, session.workspace_id, session.actor_id, pname, tokens.account_label, tokens.scopes, sealed_access, sealed_refresh, tokens.expires_in_seconds) catch {
+        _ => fail OAuthError.Storage,
+    }
+    audit.record_audit_event(audit.AuditEntry { actor_id: session.actor_id.clone(), workspace_id: session.workspace_id.clone(), action: "oauth.connected", target: conn_id.clone(), detail: pname.clone() }) catch { _ => fail OAuthError.Storage }
+    OAuthCallbackResult {
+        connection_id: conn_id,
+        workspace_id: session.workspace_id,
+        provider: pname,
+        account_label: tokens.account_label,
+        return_to: session.return_to,
+    }
+}
+
+/// Returns a usable access token, automatically refreshing and re-sealing it when expired.
+/// If refresh fails, marks the connection `needs_attention` and notifies via audit event.
+pub fn get_valid_access_token(
+    master_key: [u8],
+    workspace_id: str,
+    connection_id: str,
+) -> str needs { sql.Db, std.sys.Random, OAuthProviderClient } fails { OAuthError } {
+    let found = find_connection(workspace_id, connection_id) catch { _ => fail OAuthError.Storage }
+    let .Some(conn) = found else { fail OAuthError.NotFound }
+    if conn.status != "connected" { fail OAuthError.RefreshFailed }
+    let aad = "${workspace_id}|${connection_id}"
+    if !conn.is_expired {
+        return kernel.open_secret(master_key, aad, conn.sealed_access_token) catch { _ => fail OAuthError.Internal }
+    }
+    let refresh_tok = kernel.open_secret(master_key, aad, conn.sealed_refresh_token) catch { _ => fail OAuthError.Internal }
+    let refreshed = try {
+        OAuthProviderClient.refresh_token(conn.provider, refresh_tok)?
+    } catch {
+        e => {
+            let reason = "Your ${conn.provider} connection expired or was revoked. Click Reconnect to sign in again."
+            let _ = (try mark_connection_needs_attention(workspace_id, connection_id, reason)).ok()
+            let _ = (try audit.record_audit_event(audit.AuditEntry { actor_id: "system", workspace_id: workspace_id.clone(), action: "oauth.needs_attention", target: connection_id.clone(), detail: conn.provider.clone() })).ok()
+            fail e
+        }
+    }
+    let next_refresh = if refreshed.refresh_token.len() > 0 { refreshed.refresh_token } else { refresh_tok }
+    let new_sealed_access = kernel.seal_secret(master_key, aad, refreshed.access_token) catch { _ => fail OAuthError.Internal }
+    let new_sealed_refresh = kernel.seal_secret(master_key, aad, next_refresh) catch { _ => fail OAuthError.Internal }
+    update_connection_tokens(workspace_id, connection_id, new_sealed_access, new_sealed_refresh, refreshed.expires_in_seconds) catch {
+        _ => fail OAuthError.Storage,
+    }
+    refreshed.access_token
+}
+
+pub fn revoke_oauth_connection(workspace_id: str, actor_id: str, connection_id: str) -> () needs { sql.Db, std.sys.Random } fails { OAuthError } {
+    authorize_edit(workspace_id, actor_id)?
+    let ok = revoke_connection_row(workspace_id, connection_id) catch { _ => fail OAuthError.Storage }
+    if !ok { fail OAuthError.NotFound }
+    audit.record_audit_event(audit.AuditEntry { actor_id: actor_id.clone(), workspace_id: workspace_id.clone(), action: "oauth.revoked", target: connection_id.clone(), detail: "" }) catch { _ => fail OAuthError.Storage }
+}

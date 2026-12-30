@@ -1,0 +1,115 @@
+namespace data_sources;
+
+/// Read-only Google Drive + Sheets OAuth scopes requested for the Google Sheets connector.
+pub const SHEETS_READONLY_SCOPES: str = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets.readonly"
+
+/// Quota-aware throttling pause between paged Sheets API reads (milliseconds).
+pub const SHEETS_THROTTLE_MS: i64 = 250
+
+@derive(std.Json)
+pub struct GoogleSheetsConfig {
+    pub spreadsheet_id: str = "",
+    pub tab_name: str = "",
+    pub header_row: i64 = 1,
+}
+
+pub fn normalize_sheet_column_name(raw: str, index: u64) -> str {
+    let low = raw.trim().lower()
+    if low.len() == 0 { return "col_${index + 1}" }
+    let out: Vec<u8> = []
+    let n = low.len()
+    let i: u64 = 0
+    while i < n && out.len() < 50 {
+        let b = low.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        out.push(if ok { b } else { 95u8 })
+        i = i + 1
+    }
+    let name = std.text.from_utf8_lossy(out.view_of())
+    if name.len() == 0 { return "col_${index + 1}" }
+    let first = name.byte(0)
+    if first >= 48u8 && first <= 57u8 { return "c_${name}" }
+    name
+}
+
+fn is_integer_text(s: str) -> bool {
+    let trimmed = s.trim()
+    if trimmed.len() == 0 { return false }
+    let i: u64 = if trimmed.byte(0) == 45u8 || trimmed.byte(0) == 43u8 { 1u64 } else { 0u64 }
+    if i >= trimmed.len() { return false }
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+        i = i + 1
+    }
+    true
+}
+
+/// Detects the most likely header row index (0-based) within the first 5 rows:
+/// picks the first row containing at least one non-empty non-numeric cell.
+pub fn detect_header_row(rows: Vec<Vec<str>>) -> u64 {
+    let max_scan = if rows.len() < 5 { rows.len() } else { 5 }
+    for r_idx in 0..max_scan {
+        let row = rows[r_idx]
+        let non_empty: u64 = 0
+        for cell in row {
+            let trimmed = cell.trim()
+            if trimmed.len() > 0 && !is_integer_text(trimmed) {
+                non_empty = non_empty + 1
+            }
+        }
+        if non_empty > 0 { return r_idx }
+    }
+    0
+}
+
+fn looks_like_bool(s: str) -> bool {
+    let low = s.trim().lower()
+    low == "true" || low == "false" || low == "yes" || low == "no"
+}
+
+/// Infers column types from sampled sheet values and emits plain-language warnings
+/// for mixed-type columns so end users see anomalies before importing.
+pub fn infer_sheet_schema(
+    headers: Vec<str>,
+    data_rows: Vec<Vec<str>>,
+) -> (Vec<DiscoveredColumn>, Vec<str>) {
+    let cols: Vec<DiscoveredColumn> = []
+    let warnings: Vec<str> = []
+    let col_count = headers.len()
+    for ci in 0..col_count {
+        let name = normalize_sheet_column_name(headers[ci], ci)
+        let saw_text = false
+        let saw_int = false
+        let saw_dec = false
+        let saw_bool = false
+        for row in data_rows {
+            if ci >= row.len() { continue }
+            let val = row[ci].trim()
+            if val.len() == 0 { continue }
+            if looks_like_bool(val) {
+                saw_bool = true
+            } else if is_integer_text(val) {
+                saw_int = true
+            } else if val.contains(".") && is_integer_text(val.replace(".", "")) {
+                saw_dec = true
+            } else {
+                saw_text = true
+            }
+        }
+        let kind = if saw_text {
+            if saw_int || saw_dec { warnings.push("Column '${name}' mixes numbers and text; storing as text.") }
+            "text"
+        } else if saw_dec {
+            "decimal"
+        } else if saw_int {
+            "integer"
+        } else if saw_bool {
+            "boolean"
+        } else {
+            "text"
+        }
+        cols.push(DiscoveredColumn { name: name, type_name: kind, nullable: true })
+    }
+    (cols, warnings)
+}

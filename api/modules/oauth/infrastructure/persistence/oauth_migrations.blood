@@ -1,0 +1,40 @@
+namespace oauth;
+
+const MIGRATION_OAUTH: str = r#"
+CREATE SCHEMA IF NOT EXISTS oauth;
+
+CREATE TABLE IF NOT EXISTS oauth.sessions (
+    state            text PRIMARY KEY,
+    workspace_id     text NOT NULL,
+    actor_id         text NOT NULL,
+    provider         text NOT NULL,
+    code_verifier    text NOT NULL,
+    redirect_uri     text NOT NULL,
+    return_to        text NOT NULL DEFAULT '/sources',
+    consumed_at      timestamptz,
+    expires_at       timestamptz NOT NULL,
+    created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS oauth_sessions_workspace_idx ON oauth.sessions (workspace_id);
+
+CREATE TABLE IF NOT EXISTS oauth.connections (
+    id                    text PRIMARY KEY,
+    workspace_id          text NOT NULL,
+    owner_id              text NOT NULL,
+    provider              text NOT NULL,
+    account_label         text NOT NULL DEFAULT '',
+    scopes                text NOT NULL DEFAULT '',
+    sealed_access_token   text NOT NULL,
+    sealed_refresh_token  text NOT NULL,
+    expires_at            timestamptz NOT NULL,
+    status                text NOT NULL DEFAULT 'connected' CHECK (status IN ('connected', 'needs_attention', 'revoked')),
+    last_error            text NOT NULL DEFAULT '',
+    created_at            timestamptz NOT NULL DEFAULT now(),
+    updated_at            timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS oauth_connections_workspace_idx ON oauth.connections (workspace_id, provider);
+"#
+
+pub fn oauth_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123002, name: "oauth_create_sessions_and_connections", up: MIGRATION_OAUTH.clone() }]
+}

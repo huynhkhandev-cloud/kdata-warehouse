@@ -1,0 +1,108 @@
+namespace oauth;
+
+@derive(sql.Row)
+pub struct OAuthSessionRow {
+    pub state: str,
+    pub workspace_id: str,
+    pub actor_id: str,
+    pub provider: str,
+    pub code_verifier: str,
+    pub redirect_uri: str,
+    pub return_to: str,
+    pub expired: bool,
+    pub consumed: bool,
+}
+
+@derive(sql.Row)
+pub struct OAuthConnectionRow {
+    pub id: str,
+    pub workspace_id: str,
+    pub owner_id: str,
+    pub provider: str,
+    pub account_label: str,
+    pub scopes: str,
+    pub sealed_access_token: str,
+    pub sealed_refresh_token: str,
+    pub is_expired: bool,
+    pub status: str,
+    pub last_error: str,
+}
+
+@derive(sql.Row)
+pub struct OAuthConnectionSummary {
+    pub id: str,
+    pub provider: str,
+    pub account_label: str,
+    pub scopes: str,
+    pub status: str,
+    pub last_error: str,
+}
+
+pub fn insert_oauth_session(
+    state: str,
+    workspace_id: str,
+    actor_id: str,
+    provider: str,
+    code_verifier: str,
+    redirect_uri: str,
+    return_to: str,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO oauth.sessions (state, workspace_id, actor_id, provider, code_verifier, redirect_uri, return_to, expires_at) VALUES ($state, $workspace_id, $actor_id, $provider, $code_verifier, $redirect_uri, $return_to, now() + interval '15 minutes')".exec()?
+}
+
+pub fn find_oauth_session(state: str) -> Option<OAuthSessionRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT state, workspace_id, actor_id, provider, code_verifier, redirect_uri, return_to, (expires_at <= now()) AS expired, (consumed_at IS NOT NULL) AS consumed FROM oauth.sessions WHERE state = $state".query_opt<OAuthSessionRow>()?
+}
+
+pub fn mark_session_consumed(state: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE oauth.sessions SET consumed_at = now() WHERE state = $state AND consumed_at IS NULL AND expires_at > now()".exec()?
+    changed == 1
+}
+
+pub fn insert_connection(
+    id: str,
+    workspace_id: str,
+    owner_id: str,
+    provider: str,
+    account_label: str,
+    scopes: str,
+    sealed_access_token: str,
+    sealed_refresh_token: str,
+    expires_in_seconds: i64,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let ttl = if expires_in_seconds < 60 { 60 } else { expires_in_seconds }
+    let _ = sql"INSERT INTO oauth.connections (id, workspace_id, owner_id, provider, account_label, scopes, sealed_access_token, sealed_refresh_token, expires_at, status, last_error) VALUES ($id, $workspace_id, $owner_id, $provider, $account_label, $scopes, $sealed_access_token, $sealed_refresh_token, now() + make_interval(secs => $ttl::double precision), 'connected', '')".exec()?
+}
+
+pub fn find_connection(workspace_id: str, id: str) -> Option<OAuthConnectionRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, workspace_id, owner_id, provider, account_label, scopes, sealed_access_token, sealed_refresh_token, (expires_at <= now() + interval '60 seconds') AS is_expired, status, last_error FROM oauth.connections WHERE workspace_id = $workspace_id AND id = $id".query_opt<OAuthConnectionRow>()?
+}
+
+pub fn list_workspace_connections(workspace_id: str) -> Vec<OAuthConnectionSummary> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, provider, account_label, scopes, status, last_error FROM oauth.connections WHERE workspace_id = $workspace_id ORDER BY created_at DESC".query_as<OAuthConnectionSummary>()?
+}
+
+pub fn update_connection_tokens(
+    workspace_id: str,
+    id: str,
+    sealed_access_token: str,
+    sealed_refresh_token: str,
+    expires_in_seconds: i64,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let ttl = if expires_in_seconds < 60 { 60 } else { expires_in_seconds }
+    let _ = sql"UPDATE oauth.connections SET sealed_access_token = $sealed_access_token, sealed_refresh_token = $sealed_refresh_token, expires_at = now() + make_interval(secs => $ttl::double precision), status = 'connected', last_error = '', updated_at = now() WHERE workspace_id = $workspace_id AND id = $id".exec()?
+}
+
+pub fn mark_connection_needs_attention(workspace_id: str, id: str, reason: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE oauth.connections SET status = 'needs_attention', last_error = $reason, updated_at = now() WHERE workspace_id = $workspace_id AND id = $id".exec()?
+}
+
+pub fn revoke_connection_row(workspace_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"UPDATE oauth.connections SET status = 'revoked', sealed_access_token = '', sealed_refresh_token = '', updated_at = now() WHERE workspace_id = $workspace_id AND id = $id AND status <> 'revoked'".exec()?
+    changed == 1
+}
+
+pub fn purge_workspace_oauth(workspace_id: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM oauth.sessions WHERE workspace_id = $workspace_id".exec()?
+    let _ = sql"DELETE FROM oauth.connections WHERE workspace_id = $workspace_id".exec()?
+}
