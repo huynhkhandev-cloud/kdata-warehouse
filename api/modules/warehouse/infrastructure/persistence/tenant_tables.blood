@@ -1,0 +1,307 @@
+namespace warehouse;
+
+/// Column definition for a tenant-shared partitioned table created under ADR-040.
+@derive(std.Json)
+pub struct TenantColumn {
+    pub name: str,
+    pub type_name: str,
+    pub nullable: bool,
+}
+
+@derive(sql.Row)
+struct PartitionRow {
+    pub schema_name: str,
+    pub partition_name: str,
+}
+
+@derive(sql.Row)
+struct ViolationRow {
+    pub detail: str,
+}
+
+fn is_lower_ascii(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
+fn is_digit_ascii(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+fn is_hex_ascii(b: u8) -> bool {
+    is_digit_ascii(b) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+}
+
+fn ascii_slice(s: str, start: u64, end: u64) -> str {
+    let n = s.len()
+    let lo = if start > n { n } else { start }
+    let hi = if end > n { n } else { end }
+    let buf: Vec<u8> = []
+    let i = lo
+    while i < hi {
+        buf.push(s.byte(i))
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Validates a PostgreSQL identifier: `[a-z][a-z0-9_]{0,62}`.
+pub fn is_valid_pg_ident(name: str) -> bool {
+    let n = name.len()
+    if n == 0 || n > 63 { return false }
+    let first = name.byte(0)
+    if !is_lower_ascii(first) && first != 95u8 { return false }
+    for i in 0..n {
+        let b = name.byte(i)
+        if !is_lower_ascii(b) && !is_digit_ascii(b) && b != 95u8 { return false }
+    }
+    true
+}
+
+/// True only for the four tenant-data medallion schemas defined in ADR-040.
+pub fn is_data_layer_schema(schema_name: str) -> bool {
+    schema_name == "bronzes" || schema_name == "silvers" || schema_name == "golds" || schema_name == "reports"
+}
+
+/// Strips hyphens from a valid UUID (32 hex chars or 36-char canonical form) and lowercases it.
+/// Returns `None` if the input is not a valid UUID.
+pub fn compact_tenant_uuid(raw: str) -> Option<str> {
+    let n = raw.len()
+    if n == 32 {
+        for i in 0..32 { if !is_hex_ascii(raw.byte(i)) { return .None } }
+        return .Some(raw.lower())
+    }
+    if n == 36 {
+        for i in 0..36 {
+            let b = raw.byte(i)
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                if b != 45u8 { return .None }
+            } else if !is_hex_ascii(b) {
+                return .None
+            }
+        }
+        let cleaned = raw.replace("-", "")
+        return .Some(cleaned.lower())
+    }
+    .None
+}
+
+pub fn is_valid_tenant_uuid(raw: str) -> bool {
+    compact_tenant_uuid(raw) is Option.Some { .. }
+}
+
+/// Canonical 36-character lowercase hyphenated UUID string (`8-4-4-4-12`).
+pub fn canonical_tenant_uuid(raw: str) -> Option<str> {
+    let .Some(hex) = compact_tenant_uuid(raw) else { return .None }
+    let p1 = ascii_slice(hex, 0, 8)
+    let p2 = ascii_slice(hex, 8, 12)
+    let p3 = ascii_slice(hex, 12, 16)
+    let p4 = ascii_slice(hex, 16, 20)
+    let p5 = ascii_slice(hex, 20, 32)
+    .Some("${p1}-${p2}-${p3}-${p4}-${p5}")
+}
+
+/// Maps platform column types to PostgreSQL SQL types. Rejects unknown types.
+pub fn pg_column_type(type_name: str) -> Option<str> {
+    match type_name {
+        "text" => .Some("text"),
+        "integer" => .Some("integer"),
+        "bigint" => .Some("bigint"),
+        "decimal" => .Some("double precision"),
+        "boolean" => .Some("boolean"),
+        "timestamp" => .Some("timestamptz"),
+        "jsonb" => .Some("jsonb"),
+        "uuid" => .Some("uuid"),
+        _ => .None,
+    }
+}
+
+fn validate_column_list(columns: Vec<TenantColumn>) -> () fails { WarehouseError } {
+    if columns.len() == 0 { fail WarehouseError.RowRejected }
+    for col in columns {
+        if !is_valid_pg_ident(col.name) || col.name == "tenant_id" { fail WarehouseError.RowRejected }
+        if !(pg_column_type(col.type_name) is Option.Some { .. }) { fail WarehouseError.RowRejected }
+    }
+}
+
+fn build_create_table_sql(
+    schema_name: str,
+    table_name: str,
+    columns: Vec<TenantColumn>,
+    pk_columns: Vec<str>,
+) -> str fails { WarehouseError } {
+    let ddl = "CREATE TABLE IF NOT EXISTS ${schema_name}.${table_name} (tenant_id uuid NOT NULL"
+    for col in columns {
+        let .Some(pg_type) = pg_column_type(col.type_name) else { fail WarehouseError.RowRejected }
+        let null_clause = if col.nullable { "" } else { " NOT NULL" }
+        ddl = "${ddl}, \"${col.name}\" ${pg_type}${null_clause}"
+    }
+    let pk = "tenant_id"
+    for k in pk_columns {
+        if !is_valid_pg_ident(k) { fail WarehouseError.RowRejected }
+        if k != "tenant_id" { pk = "${pk}, \"${k}\"" }
+    }
+    "${ddl}, PRIMARY KEY (${pk})) PARTITION BY LIST (tenant_id)"
+}
+
+fn partition_name_for(table_name: str, compact_hex: str) -> str {
+    let prefix = if table_name.len() > 28 { ascii_slice(table_name, 0, 28) } else { table_name }
+    "${prefix}_p_${compact_hex}"
+}
+
+fn exec_raw_ddl(stmt: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql.unsafe_raw(stmt).exec()?
+}
+
+/// Creates a tenant-shared LIST-partitioned table in one of the four medallion data schemas
+/// with `tenant_id uuid NOT NULL` first, PRIMARY KEY and indexes led by `tenant_id`,
+/// ENABLE + FORCE ROW LEVEL SECURITY, and a fail-closed isolation policy.
+pub fn create_tenant_table(
+    schema_name: str,
+    table_name: str,
+    columns: Vec<TenantColumn>,
+    pk_columns: Vec<str>,
+    index_columns: Vec<str>,
+) -> () needs { sql.Db } fails { WarehouseError } {
+    if !is_data_layer_schema(schema_name) || !is_valid_pg_ident(table_name) {
+        fail WarehouseError.RowRejected
+    }
+    validate_column_list(columns)?
+    let create_sql = build_create_table_sql(schema_name, table_name, columns, pk_columns)?
+    let rls_enable = "ALTER TABLE ${schema_name}.${table_name} ENABLE ROW LEVEL SECURITY"
+    let rls_force = "ALTER TABLE ${schema_name}.${table_name} FORCE ROW LEVEL SECURITY"
+    let drop_pol = "DROP POLICY IF EXISTS tenant_isolation ON ${schema_name}.${table_name}"
+    // NULLIF(..., '')::uuid ensures a missing or empty app.tenant_id matches zero rows.
+    let create_pol = "CREATE POLICY tenant_isolation ON ${schema_name}.${table_name} USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)"
+    let grant_tenant = "GRANT SELECT ON ${schema_name}.${table_name} TO kdata_tenant"
+    let grant_writer_1 = if schema_name == "bronzes" {
+        "GRANT SELECT, INSERT ON ${schema_name}.${table_name} TO kdata_ingest"
+    } else {
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ${schema_name}.${table_name} TO kdata_transform"
+    }
+    let grant_writer_2 = if schema_name == "bronzes" {
+        "GRANT SELECT ON ${schema_name}.${table_name} TO kdata_transform"
+    } else {
+        ""
+    }
+    let idx_ddls: Vec<str> = []
+    if index_columns.len() > 0 {
+        let cols_sql = "tenant_id"
+        for ic in index_columns {
+            if !is_valid_pg_ident(ic) { fail WarehouseError.RowRejected }
+            if ic != "tenant_id" { cols_sql = "${cols_sql}, \"${ic}\"" }
+        }
+        let idx_name = "${table_name}_tenant_idx"
+        if idx_name.len() > 63 { idx_name = ascii_slice(idx_name, 0, 63) }
+        idx_ddls.push("CREATE INDEX IF NOT EXISTS ${idx_name} ON ${schema_name}.${table_name} (${cols_sql})")
+    }
+    let cols_json = std.json.encode(columns)
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                exec_raw_ddl(create_sql)?
+                for idx_sql in idx_ddls { exec_raw_ddl(idx_sql)? }
+                exec_raw_ddl(rls_enable)?
+                exec_raw_ddl(rls_force)?
+                exec_raw_ddl(drop_pol)?
+                exec_raw_ddl(create_pol)?
+                exec_raw_ddl(grant_tenant)?
+                exec_raw_ddl(grant_writer_1)?
+                if grant_writer_2.len() > 0 { exec_raw_ddl(grant_writer_2)? }
+                let _ = sql"INSERT INTO applications.tenant_tables (schema_name, table_name, columns_json) VALUES ($schema_name, $table_name, $cols_json) ON CONFLICT (schema_name, table_name) DO UPDATE SET columns_json = EXCLUDED.columns_json".exec()?
+            }
+        })?
+    } catch { _ => fail WarehouseError.Storage }
+}
+
+/// Idempotently creates the LIST partition for `tenant_id` on `<schema_name>.<table_name>`.
+pub fn ensure_tenant_partition(
+    tenant_id: str,
+    schema_name: str,
+    table_name: str,
+) -> str needs { sql.Db } fails { WarehouseError } {
+    if !is_data_layer_schema(schema_name) || !is_valid_pg_ident(table_name) {
+        fail WarehouseError.RowRejected
+    }
+    let .Some(hex) = compact_tenant_uuid(tenant_id) else { fail WarehouseError.RowRejected }
+    let .Some(canon) = canonical_tenant_uuid(tenant_id) else { fail WarehouseError.RowRejected }
+    let part = partition_name_for(table_name, hex)
+    let create_part = "CREATE TABLE IF NOT EXISTS ${schema_name}.${part} PARTITION OF ${schema_name}.${table_name} FOR VALUES IN ('${canon}'::uuid)"
+    let rls_enable = "ALTER TABLE ${schema_name}.${part} ENABLE ROW LEVEL SECURITY"
+    let rls_force = "ALTER TABLE ${schema_name}.${part} FORCE ROW LEVEL SECURITY"
+    let grant_tenant = "GRANT SELECT ON ${schema_name}.${part} TO kdata_tenant"
+    let grant_writer_1 = if schema_name == "bronzes" {
+        "GRANT SELECT, INSERT ON ${schema_name}.${part} TO kdata_ingest"
+    } else {
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ${schema_name}.${part} TO kdata_transform"
+    }
+    let grant_writer_2 = if schema_name == "bronzes" {
+        "GRANT SELECT ON ${schema_name}.${part} TO kdata_transform"
+    } else {
+        ""
+    }
+    try {
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                exec_raw_ddl(create_part)?
+                exec_raw_ddl(rls_enable)?
+                exec_raw_ddl(rls_force)?
+                exec_raw_ddl(grant_tenant)?
+                exec_raw_ddl(grant_writer_1)?
+                if grant_writer_2.len() > 0 { exec_raw_ddl(grant_writer_2)? }
+                let _ = sql"INSERT INTO applications.tenant_partitions (tenant_id, schema_name, table_name, partition_name) VALUES ($canon::uuid, $schema_name, $table_name, $part) ON CONFLICT (tenant_id, schema_name, table_name) DO NOTHING".exec()?
+            }
+        })?
+    } catch { _ => fail WarehouseError.Storage }
+    part
+}
+
+/// Drops every partition owned by `tenant_id` across the four data schemas and removes registry rows.
+/// Safe to call on workspace purge even if the tenant has zero partitions.
+pub fn drop_tenant_partitions(tenant_id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let .Some(canon) = canonical_tenant_uuid(tenant_id) else { return 0 }
+    let rows = sql"SELECT schema_name, partition_name FROM applications.tenant_partitions WHERE tenant_id = $canon::uuid".query_as<PartitionRow>()?
+    let dropped: i64 = 0
+    for r in rows {
+        if is_data_layer_schema(r.schema_name) && is_valid_pg_ident(r.partition_name) {
+            let stmt = "DROP TABLE IF EXISTS ${r.schema_name}.${r.partition_name}"
+            exec_raw_ddl(stmt)?
+            dropped = dropped + 1
+        }
+    }
+    let _ = sql"DELETE FROM applications.tenant_partitions WHERE tenant_id = $canon::uuid".exec()?
+    dropped
+}
+
+/// Structural integrity check (ADR-040 release gate):
+/// Returns a list of violations for every non-partition table in `bronzes`, `silvers`, `golds`,
+/// and `reports` that lacks: (1) `tenant_id uuid NOT NULL` at ordinal position 1,
+/// (2) `ENABLE` + `FORCE ROW LEVEL SECURITY`, or (3) `PARTITION BY` (`relkind = 'p'`).
+pub fn verify_warehouse_structure() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let query = r#"
+SELECT format('%s.%s: %s', n.nspname, c.relname, reason) AS detail
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL (
+    VALUES
+        ('not_partitioned', c.relkind <> 'p'),
+        ('missing_rls', NOT c.relrowsecurity),
+        ('missing_force_rls', NOT c.relforcerowsecurity),
+        ('missing_tenant_id_col1', NOT EXISTS (
+            SELECT 1 FROM pg_attribute a
+            WHERE a.attrelid = c.oid
+              AND a.attname = 'tenant_id'
+              AND a.attnum = 1
+              AND a.attnotnull = true
+              AND format_type(a.atttypid, a.atttypmod) = 'uuid'
+        )),
+        ('missing_rls_policy', NOT EXISTS (
+            SELECT 1 FROM pg_policy p
+            WHERE p.polrelid = c.oid
+              AND p.polname = 'tenant_isolation'
+        ))
+) AS v(reason, violated)
+WHERE n.nspname IN ('bronzes', 'silvers', 'golds', 'reports')
+  AND c.relkind IN ('r', 'p')
+  AND NOT c.relispartition
+  AND v.violated
+ORDER BY n.nspname, c.relname, v.reason
+"#
+    let rows = sql.unsafe_raw(query).query_as<ViolationRow>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.detail.clone()) }
+    out
+}

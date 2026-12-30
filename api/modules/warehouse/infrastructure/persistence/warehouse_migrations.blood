@@ -16,3 +16,81 @@ CREATE INDEX rows_workspace_idx ON warehouse.rows (workspace_id, dataset_id);
 pub fn warehouse_migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 2026122721, name: "warehouse_create_rows", up: MIGRATION_ROWS.clone() }]
 }
+
+// ADR-040: Five-schema medallion layout inside the single warehouse database.
+// Decision: Existing operational tables (identity.*, workspaces.*, catalog.*, warehouse.rows, etc.)
+// remain in their current schemas so existing modules and the current UI keep working without breakage.
+// New platform metadata registry tables live under `applications`; existing operational tables will
+// migrate under `applications` in a dedicated future cutover migration.
+const MIGRATION_MEDALLION_FOUNDATION: str = r#"
+CREATE SCHEMA IF NOT EXISTS applications;
+CREATE SCHEMA IF NOT EXISTS bronzes;
+CREATE SCHEMA IF NOT EXISTS silvers;
+CREATE SCHEMA IF NOT EXISTS golds;
+CREATE SCHEMA IF NOT EXISTS reports;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kdata_tenant') THEN
+        CREATE ROLE kdata_tenant NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kdata_ingest') THEN
+        CREATE ROLE kdata_ingest NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kdata_transform') THEN
+        CREATE ROLE kdata_transform NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    END IF;
+END $$;
+
+-- Allow the owning application role to switch into the restricted roles via SET LOCAL ROLE.
+DO $$
+BEGIN
+    EXECUTE format('GRANT kdata_tenant TO %I', current_user);
+    EXECUTE format('GRANT kdata_ingest TO %I', current_user);
+    EXECUTE format('GRANT kdata_transform TO %I', current_user);
+END $$;
+
+-- Least-privilege schema grants:
+-- kdata_tenant: read-only across the four data schemas; no access to applications or DDL.
+GRANT USAGE ON SCHEMA bronzes, silvers, golds, reports TO kdata_tenant;
+REVOKE CREATE ON SCHEMA applications, bronzes, silvers, golds, reports FROM kdata_tenant;
+REVOKE ALL ON SCHEMA applications FROM kdata_tenant;
+ALTER DEFAULT PRIVILEGES IN SCHEMA bronzes, silvers, golds, reports GRANT SELECT ON TABLES TO kdata_tenant;
+
+-- kdata_ingest: append-only writer for bronzes.
+GRANT USAGE ON SCHEMA bronzes TO kdata_ingest;
+REVOKE CREATE ON SCHEMA applications, bronzes, silvers, golds, reports FROM kdata_ingest;
+REVOKE ALL ON SCHEMA applications FROM kdata_ingest;
+ALTER DEFAULT PRIVILEGES IN SCHEMA bronzes GRANT SELECT, INSERT ON TABLES TO kdata_ingest;
+
+-- kdata_transform: reads bronzes/silvers/golds and writes silvers/golds/reports.
+GRANT USAGE ON SCHEMA bronzes, silvers, golds, reports TO kdata_transform;
+REVOKE CREATE ON SCHEMA applications, bronzes, silvers, golds, reports FROM kdata_transform;
+REVOKE ALL ON SCHEMA applications FROM kdata_transform;
+ALTER DEFAULT PRIVILEGES IN SCHEMA bronzes GRANT SELECT ON TABLES TO kdata_transform;
+ALTER DEFAULT PRIVILEGES IN SCHEMA silvers, golds, reports GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO kdata_transform;
+
+-- Metadata registry for tenant-shared partitioned tables and per-tenant partitions.
+CREATE TABLE IF NOT EXISTS applications.tenant_tables (
+    schema_name   text NOT NULL CHECK (schema_name IN ('bronzes', 'silvers', 'golds', 'reports')),
+    table_name    text NOT NULL,
+    columns_json  text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (schema_name, table_name)
+);
+
+CREATE TABLE IF NOT EXISTS applications.tenant_partitions (
+    tenant_id       uuid NOT NULL,
+    schema_name     text NOT NULL CHECK (schema_name IN ('bronzes', 'silvers', 'golds', 'reports')),
+    table_name      text NOT NULL,
+    partition_name  text NOT NULL,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, schema_name, table_name),
+    FOREIGN KEY (schema_name, table_name) REFERENCES applications.tenant_tables (schema_name, table_name)
+);
+CREATE INDEX IF NOT EXISTS tenant_partitions_table_idx ON applications.tenant_partitions (schema_name, table_name);
+"#
+
+pub fn warehouse_foundation_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123001, name: "warehouse_create_medallion_foundation", up: MIGRATION_MEDALLION_FOUNDATION.clone() }]
+}

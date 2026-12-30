@@ -8,6 +8,9 @@ fn purge_one_workspace(workspace_id: str) -> bool needs { sql.Db, std.sys.Random
     let marked = workspaces.mark_workspace_purged(workspace_id.clone())?
     if !marked { return false }
     let _ = warehouse.purge_workspace_rows(workspace_id.clone())?
+    if warehouse.is_valid_tenant_uuid(workspace_id) {
+        let _ = warehouse.drop_tenant_partitions(workspace_id)?
+    }
     analytics.purge_workspace_analytics(workspace_id.clone())?
     pipelines.purge_workspace_pipelines(workspace_id.clone())?
     data_sources.purge_workspace_sources(workspace_id.clone())?

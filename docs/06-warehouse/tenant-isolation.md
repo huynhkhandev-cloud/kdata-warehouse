@@ -27,6 +27,8 @@ Moving a workspace between targets (B → C) is an explicit, resumable platform 
 5. Extensions that read the filesystem or network (`file_fdw`, `dblink`, `postgres_fdw`, `adminpack`) are not installed in warehouse databases; untrusted languages are not installed ([threat-model](../19-security/threat-model.md)).
 6. **RLS in the warehouse**: not used for tenant separation. It is available for *intra-workspace* row policies (Phase 4 data policies) and compiled into semantic queries ([query compilation](../09-semantic-layer/metric-governance-and-query-compilation.md#permission-filters)).
 
+> **Proposed change:** [ADR-040](../24-decisions/adr/ADR-040-warehouse-schema-layout.md) moves customer data into one database with five schemas (`applications`, `bronzes`, `silvers`, `golds`, `reports`) and isolates tenants with a `tenant_id` column, forced row-level security and list partitioning, as the product owner decided. This supersedes the schema-per-workspace recommendation above and the "RLS is not used for tenant separation" control; the adversarial suite below becomes the main safeguard.
+
 ## Tenant growth and migration plan
 
 Phase 1–3: warehouse database `kdata_wh_01`; cap on schemas per database configured; placement service picks the least loaded database with capacity. Beyond the cap or for dedicated tiers: new database or cluster. All placement logic lives in `warehouse` module's `placement` component; no other module knows where a workspace lives.
@@ -45,6 +47,10 @@ The recommendation above is the target. The current build uses **option A in a r
 | Tenant key | every row carries `workspace_id`; reads go through `read_dataset_rows_page(workspace, actor, dataset, limit, offset)` which first checks that the actor may view that workspace's dataset |
 | Customer SQL | none exists; no gateway, so the SQL-injection and catalog-leak controls above have nothing to apply to yet |
 | Per-workspace schemas, roles, `warehouse_target` | not built |
-| Isolation test | module tests cover role checks; the adversarial two-workspace suite described under Verification is not written |
+| Isolation test | module tests cover role checks; the adversarial two-workspace suite described under Verification is now implemented for ADR-040 tenant tables (`tenant_isolation_tests.blood`) |
+
+### ADR-040 Foundation (implemented)
+
+Migration `2026123001` adds schemas `applications`, `bronzes`, `silvers`, `golds`, `reports` and non-login, `NOBYPASSRLS` roles `kdata_tenant` (read-only across the four data schemas), `kdata_ingest` (append-only writer on `bronzes`), and `kdata_transform` (writer on `silvers`, `golds`, `reports`). `warehouse.create_tenant_table` creates LIST-partitioned tables led by `tenant_id uuid NOT NULL` with `ENABLE` + `FORCE ROW LEVEL SECURITY` (`USING` / `WITH CHECK` against `NULLIF(current_setting('app.tenant_id', true), '')::uuid` so missing tenant context matches zero rows). `warehouse.enter_tenant_scope`, `with_tenant_exec`, `with_tenant_scalar_i64`, and `with_tenant_query_json` apply `SET LOCAL search_path`, `set_config('app.tenant_id', ..., true)`, and `SET LOCAL ROLE` inside a single transaction. `validate_tenant_sql` rejects DDL, `SET`/`RESET`/`set_config`, `pg_catalog`/`information_schema`, `COPY`, multi-statement queries, and writes. `verify_warehouse_structure()` inspects PostgreSQL catalogs for compliance across all four data schemas, and `purge_expired_workspaces` calls `drop_tenant_partitions`. `warehouse.rows` remains intact alongside the new typed tables so the temporary UI continues working.
 
 Consequences: a missed `workspace_id` predicate would leak rows, which is exactly the weakness the table marks for option A. Until the gateway exists, every new query on `warehouse.*`, `catalog.*` and `analytics.*` must filter by `workspace_id` and be reviewed for it ([technical debt](../01-discovery/technical-debt.md#debt-in-this-repository)). Moving to option B/D is required before any customer-written SQL is accepted.

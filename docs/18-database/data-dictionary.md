@@ -86,6 +86,20 @@
 | `audit.events` | id (pk), actor_id, workspace_id, action, target, detail, occurred_at | indexes on (workspace_id, occurred_at desc) and (actor_id, occurred_at desc) |
 | `outbox.jobs` | id (pk), kind, payload, dedupe_key, state, attempts, run_after, last_error, created_at | state `pending`, `running`, `done`, `dead`; (kind, dedupe_key) unique; partial index on pending jobs by run_after |
 
+## applications, bronzes, silvers, golds, reports (ADR-040 foundation)
+
+Migration `2026123001` (`warehouse_create_medallion_foundation`) introduces the five schemas and three restricted database roles (`kdata_tenant` read-only, `kdata_ingest` append-only writer for `bronzes`, `kdata_transform` writer for `silvers`/`golds`/`reports`; all `NOLOGIN NOBYPASSRLS`). Existing operational tables remain in their module schemas until a future cutover migration so existing modules stay unbroken; `warehouse.rows` stays alongside the new typed partitioned tenant tables.
+
+| Table | Columns | Rules |
+|---|---|---|
+| `applications.tenant_tables` | schema_name, table_name, columns_json, created_at | pk (schema_name, table_name); schema_name in `bronzes`, `silvers`, `golds`, `reports` |
+| `applications.tenant_partitions` | tenant_id (uuid), schema_name, table_name, partition_name, created_at | pk (tenant_id, schema_name, table_name); FK to `applications.tenant_tables`; index on (schema_name, table_name) |
+
+Every tenant data table created by `warehouse.create_tenant_table` in `bronzes`, `silvers`, `golds`, or `reports` has:
+- `tenant_id uuid NOT NULL` as ordinal column 1 and leading column of its PRIMARY KEY and indexes.
+- `PARTITION BY LIST (tenant_id)` with per-tenant partitions created idempotently (`ensure_tenant_partition`) and dropped on workspace purge (`drop_tenant_partitions`).
+- `ENABLE` and `FORCE ROW LEVEL SECURITY` with policy `tenant_isolation` using `NULLIF(current_setting('app.tenant_id', true), '')::uuid` (missing variable returns zero rows).
+
 ## Reading order for a new engineer
 
 1. `identity` and `workspaces`: who and where.

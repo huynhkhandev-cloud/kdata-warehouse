@@ -14,6 +14,7 @@ Blood 0.0.22 (pre-alpha, unaudited crypto/TLS per its own docs) is installed loc
 | HTTP routes | 96 registered ([api-reference](../13-backend/api-reference.md)) |
 | Database tables | 35 in 14 schemas ([data-dictionary](../18-database/data-dictionary.md)) |
 | Backend checks | `blood check` passes, `blood lint` 0 findings, 163 of 163 tests pass |
+| Phase 01 (ADR-040 warehouse foundation) | Implemented: migration `2026123001` (`applications`, `bronzes`, `silvers`, `golds`, `reports`, roles `kdata_tenant`/`kdata_ingest`/`kdata_transform`, `applications.tenant_tables`, `applications.tenant_partitions`), `tenant_tables.blood`, `tenant_gateway.blood`, `purge_workspaces.blood` partition drop, `tenant_isolation_tests.blood` (167/167 Blood tests pass on real PostgreSQL 17 `kdata_test`) |
 | Process commands | `migrate`, `serve`, `work`, `work-once`, `grant-operator` ([configuration](../13-backend/configuration.md)) |
 | Customer UI (`/app`) | temporary UI: sign-up, sign-in, workspaces, datasets with columns and rows, metrics, dashboards; verified end to end against the real backend; not yet committed |
 | `/platform` | shell only |

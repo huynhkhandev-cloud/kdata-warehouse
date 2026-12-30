@@ -1,0 +1,155 @@
+namespace warehouse;
+
+// Pure unit tests for UUID normalization, identifier guards, and SQL deny rules.
+
+test "tenant UUID normalization accepts 32-hex and 36-char forms and rejects junk" {
+    let hex = "0123456789abcdef0123456789ABCDEF"
+    assert is_valid_tenant_uuid(hex)
+    let .Some(canon) = canonical_tenant_uuid(hex) else { assert false; return }
+    assert canon == "01234567-89ab-cdef-0123-456789abcdef"
+    assert is_valid_tenant_uuid(canon)
+    assert !is_valid_tenant_uuid("not-a-uuid")
+    assert !is_valid_tenant_uuid("01234567-89ab-cdef-0123-456789abcdeg")
+    assert !is_valid_pg_ident("BadName")
+    assert !is_valid_pg_ident("a;drop table x")
+    assert is_valid_pg_ident("orders_raw_v1")
+}
+
+test "validate_tenant_sql denies DDL, session tampering, catalog enum, and writes" {
+    let ok = try { validate_tenant_sql("SELECT id, amount FROM fact_orders LIMIT 10")?; true } catch { WarehouseError.Forbidden => false, WarehouseError.RowRejected => false, WarehouseError.DatasetNotFound => false, WarehouseError.TooManyRows => false, WarehouseError.NotFound => false, WarehouseError.Storage => false, WarehouseError.Internal => false }
+    assert ok
+    let bad_queries: Vec<str> = [
+        "SELECT 1; DROP TABLE bronzes.orders",
+        "SET app.tenant_id = '00000000-0000-0000-0000-000000000000'",
+        "RESET app.tenant_id",
+        "SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-000000000000', true)",
+        "SELECT current_setting('app.tenant_id')",
+        "SELECT * FROM pg_catalog.pg_class",
+        "SELECT * FROM information_schema.tables",
+        "CREATE TABLE golds.evil (id int)",
+        "COPY golds.orders TO '/tmp/leak'",
+        "SELECT pg_read_file('/etc/passwd')",
+        "SELECT 1 -- comment",
+        "INSERT INTO golds.orders VALUES (1)",
+        "WITH x AS (SELECT 1) DELETE FROM golds.orders",
+    ]
+    for q in bad_queries {
+        let rejected = try { validate_tenant_sql(q)?; false } catch { WarehouseError.Forbidden => true, WarehouseError.RowRejected => false, WarehouseError.DatasetNotFound => false, WarehouseError.TooManyRows => false, WarehouseError.NotFound => false, WarehouseError.Storage => false, WarehouseError.Internal => false }
+        assert rejected
+    }
+}
+
+fn sample_order_columns() -> Vec<TenantColumn> {
+    [
+        TenantColumn { name: "order_id", type_name: "text", nullable: false },
+        TenantColumn { name: "amount", type_name: "decimal", nullable: false },
+    ]
+}
+
+// Release-gate adversarial integration tests on real PostgreSQL (KDATA_TEST_DATABASE_URL).
+
+test "ADR-040 tenant isolation: FORCE RLS, LIST partitions, zero rows on missing tenant, role limits, and purge" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let id_a = kernel.new_identifier()?
+            let id_b = kernel.new_identifier()?
+            let .Some(uuid_a) = canonical_tenant_uuid(id_a) else { assert false; return }
+            let .Some(uuid_b) = canonical_tenant_uuid(id_b) else { assert false; return }
+            let tbl = "iso_orders_${ascii_slice(tag, 0, 12)}"
+
+            create_tenant_table("bronzes", tbl, sample_order_columns(), ["order_id"], ["order_id"])?
+            defer {
+                let _ = (try sql.unsafe_raw("DROP TABLE IF EXISTS bronzes.${tbl} CASCADE").exec()).ok()
+                let _ = (try sql"DELETE FROM applications.tenant_partitions WHERE schema_name = 'bronzes' AND table_name = $tbl".exec()).ok()
+                let _ = (try sql"DELETE FROM applications.tenant_tables WHERE schema_name = 'bronzes' AND table_name = $tbl".exec()).ok()
+            }
+            let _ = ensure_tenant_partition(id_a, "bronzes", tbl)?
+            let _ = ensure_tenant_partition(id_b, "bronzes", tbl)?
+            // Idempotent re-ensure must succeed.
+            let _ = ensure_tenant_partition(id_a, "bronzes", tbl)?
+
+            // Structural check passes on the compliant partitioned RLS table.
+            let violations = verify_warehouse_structure()?
+            assert violations.len() == 0
+
+            // Ingest tenant A and tenant B rows under their respective tenant contexts.
+            let _ = with_tenant_exec(id_a, WarehouseLayer.Bronzes, TenantAccess.Ingest, "INSERT INTO bronzes.${tbl} (tenant_id, order_id, amount) VALUES ('${uuid_a}'::uuid, 'ord-a-1', 100.5)")?
+            let _ = with_tenant_exec(id_b, WarehouseLayer.Bronzes, TenantAccess.Ingest, "INSERT INTO bronzes.${tbl} (tenant_id, order_id, amount) VALUES ('${uuid_b}'::uuid, 'ord-b-1', 999.0)")?
+
+            // Tenant A can ONLY see its own row; cannot see tenant B.
+            let seen_by_a = with_tenant_scalar_i64(id_a, WarehouseLayer.Bronzes, TenantAccess.ReadOnly, "SELECT count(*) FROM bronzes.${tbl}")?
+            assert seen_by_a == 1
+            let b_from_a = with_tenant_scalar_i64(id_a, WarehouseLayer.Bronzes, TenantAccess.ReadOnly, "SELECT count(*) FROM bronzes.${tbl} WHERE order_id = 'ord-b-1'")?
+            assert b_from_a == 0
+
+            // Tenant A cannot INSERT a row claiming tenant B's tenant_id (WITH CHECK / partition boundary).
+            let cross_insert_failed = try {
+                let _ = with_tenant_exec(id_a, WarehouseLayer.Bronzes, TenantAccess.Ingest, "INSERT INTO bronzes.${tbl} (tenant_id, order_id, amount) VALUES ('${uuid_b}'::uuid, 'spoof', 1.0)")?
+                false
+            } catch { e => { let _ = e; true } }
+            assert cross_insert_failed
+
+            // ReadOnly role (kdata_tenant) cannot INSERT, UPDATE, DELETE, or CREATE TABLE.
+            let ro_insert_failed = try {
+                let _ = with_tenant_exec(id_a, WarehouseLayer.Bronzes, TenantAccess.ReadOnly, "INSERT INTO bronzes.${tbl} (tenant_id, order_id, amount) VALUES ('${uuid_a}'::uuid, 'evil', 1.0)")?
+                false
+            } catch { e => { let _ = e; true } }
+            assert ro_insert_failed
+
+            let ro_ddl_failed = try {
+                let _ = with_tenant_exec(id_a, WarehouseLayer.Bronzes, TenantAccess.ReadOnly, "CREATE TABLE bronzes.evil_${ascii_slice(tag, 0, 8)} (id int)")?
+                false
+            } catch { e => { let _ = e; true } }
+            assert ro_ddl_failed
+
+            // Tenant role cannot access applications schema.
+            let ro_apps_failed = try {
+                let _ = with_tenant_scalar_i64(id_a, WarehouseLayer.Bronzes, TenantAccess.ReadOnly, "SELECT count(*) FROM applications.tenant_tables")?
+                false
+            } catch { e => { let _ = e; true } }
+            assert ro_apps_failed
+
+            // Validated JSON query returns only tenant A's row.
+            let json_rows = with_tenant_query_json(id_a, WarehouseLayer.Bronzes, "SELECT order_id, amount FROM bronzes.${tbl}", 10)?
+            assert json_rows.len() == 1
+            assert json_rows[0].contains("ord-a-1")
+
+            // Missing app.tenant_id under kdata_tenant matches ZERO rows (never all rows).
+            let missing_var_count = sql.tx(|mut tx: sql.Tx| -> i64 {
+                provide { sql.InTx(tx.id()) } {
+                    let _ = sql.unsafe_raw("SET LOCAL ROLE kdata_tenant").exec()?
+                    sql.unsafe_raw("SELECT count(*) FROM bronzes.${tbl}").scalar<i64>()?
+                }
+            })?
+            assert missing_var_count == 0
+
+            // Purge drops tenant A partition without affecting tenant B.
+            let dropped = drop_tenant_partitions(id_a)?
+            assert dropped == 1
+            let seen_by_b = with_tenant_scalar_i64(id_b, WarehouseLayer.Bronzes, TenantAccess.ReadOnly, "SELECT count(*) FROM bronzes.${tbl}")?
+            assert seen_by_b == 1
+        }
+    }
+}
+
+test "structural check catches a table missing FORCE RLS, tenant_id, or partitioning" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let bad_tbl = "bad_table_${ascii_slice(tag, 0, 12)}"
+            let _ = sql.unsafe_raw("CREATE TABLE bronzes.${bad_tbl} (id integer PRIMARY KEY)").exec()?
+            defer {
+                let _ = (try sql.unsafe_raw("DROP TABLE IF EXISTS bronzes.${bad_tbl}").exec()).ok()
+            }
+            let violations = verify_warehouse_structure()?
+            let found = false
+            for v in violations {
+                if v.contains(bad_tbl) { found = true }
+            }
+            assert found
+        }
+    }
+}

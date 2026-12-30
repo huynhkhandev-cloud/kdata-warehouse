@@ -1,0 +1,153 @@
+namespace warehouse;
+
+/// Medallion data schemas defined by ADR-040.
+@derive(Copy, Eq, Show)
+pub enum WarehouseLayer { Bronzes, Silvers, Golds, Reports }
+
+/// Database access mode inside a tenant-scoped transaction.
+@derive(Copy, Eq, Show)
+pub enum TenantAccess { ReadOnly, Ingest, Transform }
+
+pub fn layer_schema_name(layer: WarehouseLayer) -> str {
+    match layer {
+        WarehouseLayer.Bronzes => "bronzes",
+        WarehouseLayer.Silvers => "silvers",
+        WarehouseLayer.Golds => "golds",
+        WarehouseLayer.Reports => "reports",
+    }
+}
+
+pub fn role_for_access(layer: WarehouseLayer, access: TenantAccess) -> Option<str> {
+    match access {
+        TenantAccess.ReadOnly => .Some("kdata_tenant"),
+        TenantAccess.Ingest => match layer {
+            WarehouseLayer.Bronzes => .Some("kdata_ingest"),
+            _ => .None,
+        },
+        TenantAccess.Transform => match layer {
+            WarehouseLayer.Bronzes => .None,
+            _ => .Some("kdata_transform"),
+        },
+    }
+}
+
+fn contains_word(haystack_lower: str, word: str) -> bool {
+    let hn = haystack_lower.len()
+    let wn = word.len()
+    if wn == 0 || wn > hn { return false }
+    let i: u64 = 0
+    while i + wn <= hn {
+        let matched = for j in 0..wn {
+            if haystack_lower.byte(i + j) != word.byte(j) { break false }
+        } else {
+            true
+        }
+        if matched {
+            let left_ok = i == 0 || !is_ident_char(haystack_lower.byte(i - 1))
+            let right_ok = (i + wn) == hn || !is_ident_char(haystack_lower.byte(i + wn))
+            if left_ok && right_ok { return true }
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn is_ident_char(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+/// Denies dangerous SQL patterns before any user- or agent-supplied statement executes
+/// through the tenant gateway (ADR-040 section 5).
+pub fn validate_tenant_sql(query: str) -> () fails { WarehouseError } {
+    let trimmed = query.trim()
+    if trimmed.len() == 0 { fail WarehouseError.RowRejected }
+    if trimmed.contains(";") { fail WarehouseError.Forbidden }
+    if trimmed.contains("--") || trimmed.contains("/*") { fail WarehouseError.Forbidden }
+    let low = trimmed.lower()
+    if !low.starts_with("select ") && !low.starts_with("with ") {
+        fail WarehouseError.Forbidden
+    }
+    let denied: Vec<str> = [
+        "create", "alter", "drop", "truncate", "grant", "revoke",
+        "set", "reset", "set_config", "current_setting",
+        "copy", "pg_catalog", "information_schema", "pg_class", "pg_roles",
+        "pg_namespace", "pg_attribute", "pg_policy", "pg_proc", "pg_stat_activity",
+        "pg_read_file", "pg_write_file", "pg_ls_dir", "dblink", "lo_import", "lo_export",
+        "security", "definer", "into", "insert", "update", "delete",
+    ]
+    for kw in denied {
+        if contains_word(low, kw) { fail WarehouseError.Forbidden }
+    }
+}
+
+/// Configures the current transaction strictly for one tenant and one medallion role.
+/// Must be called inside an active `sql.tx` block; settings expire automatically at commit/rollback.
+pub fn enter_tenant_scope(
+    workspace_id: str,
+    layer: WarehouseLayer,
+    access: TenantAccess,
+) -> () needs { sql.Db } fails { sql.Error } {
+    let .Some(canon) = canonical_tenant_uuid(workspace_id) else { fail sql.Error.Usage }
+    let .Some(role) = role_for_access(layer, access) else { fail sql.Error.Usage }
+    let schema = layer_schema_name(layer)
+    let set_path = "SET LOCAL search_path = ${schema}"
+    let set_role = "SET LOCAL ROLE ${role}"
+    let _ = sql.unsafe_raw(set_path).exec()?
+    let _ = sql"SELECT set_config('app.tenant_id', $canon, true)".scalar<str>()?
+    let _ = sql.unsafe_raw(set_role).exec()?
+}
+
+/// Executes a single SQL statement inside a tenant-scoped transaction and returns affected rows.
+pub fn with_tenant_exec(
+    workspace_id: str,
+    layer: WarehouseLayer,
+    access: TenantAccess,
+    stmt: str,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> i64 {
+        provide { sql.InTx(tx.id()) } {
+            enter_tenant_scope(workspace_id, layer, access)?
+            sql.unsafe_raw(stmt).exec()?
+        }
+    })?
+}
+
+/// Executes a single scalar `i64` SQL query inside a tenant-scoped transaction.
+pub fn with_tenant_scalar_i64(
+    workspace_id: str,
+    layer: WarehouseLayer,
+    access: TenantAccess,
+    query: str,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> i64 {
+        provide { sql.InTx(tx.id()) } {
+            enter_tenant_scope(workspace_id, layer, access)?
+            sql.unsafe_raw(query).scalar<i64>()?
+        }
+    })?
+}
+
+/// Executes a validated read-only SQL query inside a tenant-scoped `kdata_tenant` transaction
+/// and returns each row serialized as a JSON string, capped at `row_limit` rows (1..=500).
+pub fn with_tenant_query_json(
+    workspace_id: str,
+    layer: WarehouseLayer,
+    raw_sql: str,
+    row_limit: i64,
+) -> Vec<str> needs { sql.Db } fails { WarehouseError } {
+    validate_tenant_sql(raw_sql)?
+    let cap = if row_limit < 1 { 1 } else if row_limit > 500 { 500 } else { row_limit }
+    let wrapped = "SELECT COALESCE(row_to_json(_kdata_q)::text, '{}') AS row_json FROM (${raw_sql}) AS _kdata_q LIMIT ${cap}"
+    let rows = sql.tx(|mut tx: sql.Tx| -> Vec<JsonRow> {
+        provide { sql.InTx(tx.id()) } {
+            enter_tenant_scope(workspace_id, layer, TenantAccess.ReadOnly)?
+            sql.unsafe_raw(wrapped).query_as<JsonRow>()?
+        }
+    }) catch { _ => fail WarehouseError.Forbidden }
+    let out: Vec<str> = []
+    for r in rows { out.push(r.row_json.clone()) }
+    out
+}
+
+@derive(sql.Row)
+struct JsonRow { pub row_json: str }
