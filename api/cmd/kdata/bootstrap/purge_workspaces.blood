@@ -14,7 +14,8 @@ fn purge_one_workspace(workspace_id: str) -> bool needs { sql.Db, std.sys.Random
     analytics.purge_workspace_analytics(workspace_id.clone())?
     pipelines.purge_workspace_pipelines(workspace_id.clone())?
     data_sources.purge_workspace_sources(workspace_id.clone())?
-    oauth.purge_workspace_oauth(workspace_id)?
+    oauth.purge_workspace_oauth(workspace_id.clone())?
+    agent_access.purge_workspace_agent_access(workspace_id)?
     catalog.purge_workspace_catalog(workspace_id.clone())?
     email.purge_workspace_email(workspace_id.clone())?
     ai.purge_workspace_drafts(workspace_id.clone())?

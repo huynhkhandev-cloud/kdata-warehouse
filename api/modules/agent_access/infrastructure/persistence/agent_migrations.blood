@@ -1,0 +1,50 @@
+namespace agent_access;
+
+const MIGRATION_AGENT_ACCESS: str = r#"
+CREATE SCHEMA IF NOT EXISTS agent_access;
+
+CREATE TABLE IF NOT EXISTS agent_access.tokens (
+    id                  text PRIMARY KEY,
+    workspace_id        text NOT NULL,
+    owner_id            text NOT NULL,
+    name                text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    token_hash          text NOT NULL UNIQUE,
+    scopes_csv          text NOT NULL,
+    approval_mode       boolean NOT NULL DEFAULT true,
+    rate_limit_per_min  integer NOT NULL DEFAULT 60 CHECK (rate_limit_per_min BETWEEN 1 AND 600),
+    expires_at          timestamptz NOT NULL,
+    revoked_at          timestamptz,
+    last_used_at        timestamptz,
+    created_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_tokens_workspace_idx ON agent_access.tokens (workspace_id);
+
+CREATE TABLE IF NOT EXISTS agent_access.proposals (
+    id              text PRIMARY KEY,
+    workspace_id    text NOT NULL,
+    token_id        text NOT NULL REFERENCES agent_access.tokens (id) ON DELETE CASCADE,
+    owner_id        text NOT NULL,
+    tool_name       text NOT NULL,
+    arguments_json  text NOT NULL,
+    state           text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'rejected')),
+    decided_by      text NOT NULL DEFAULT '',
+    decided_at      timestamptz,
+    result_json     text NOT NULL DEFAULT '',
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_proposals_workspace_idx ON agent_access.proposals (workspace_id, state);
+
+CREATE TABLE IF NOT EXISTS agent_access.call_log (
+    id           text PRIMARY KEY,
+    workspace_id text NOT NULL,
+    token_id     text NOT NULL,
+    tool_name    text NOT NULL,
+    called_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_call_log_rate_idx ON agent_access.call_log (token_id, called_at DESC);
+CREATE INDEX IF NOT EXISTS agent_call_log_month_idx ON agent_access.call_log (workspace_id, called_at DESC);
+"#
+
+pub fn agent_access_migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 2026123005, name: "agent_access_create_tokens_and_proposals", up: MIGRATION_AGENT_ACCESS.clone() }]
+}

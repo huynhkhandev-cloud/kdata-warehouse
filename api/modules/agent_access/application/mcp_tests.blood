@@ -1,0 +1,87 @@
+namespace agent_access;
+
+test "MCP tool catalog, scopes, plan gating, approval flow, revoke, and prompt-injection-inert data" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "McpWS", "mcp-${tag}")?
+
+            // Free plan without mcp.enabled must reject token creation immediately (PlanGated).
+            let gated = try {
+                let _ = create_agent_token(ws, owner, "Blocked Agent", ["sources:read"], true, 30)?
+                AgentError.Internal
+            } catch { e => e }
+            assert gated == AgentError.PlanGated
+
+            // Enable mcp.enabled on this workspace's pinned plan version for testing.
+            let plan_id = "plan_mcp_${tag}"
+            let ver_id = "pv_mcp_${tag}"
+            let sub_id = "sub_mcp_${tag}"
+            let _ = sql"INSERT INTO commercial.plans (id, plan_key, name) VALUES ($plan_id, ${"biz_${tag}"}, 'Business')".exec()?
+            let _ = sql"INSERT INTO commercial.plan_versions (id, plan_id, version_number, status) VALUES ($ver_id, $plan_id, 1, 'published')".exec()?
+            let _ = sql"INSERT INTO commercial.plan_dimensions (plan_version_id, dimension_key, kind, enabled) VALUES ($ver_id, 'mcp.enabled', 'switch', true)".exec()?
+            let _ = sql"INSERT INTO commercial.subscriptions (id, workspace_id, plan_version_id, state) VALUES ($sub_id, $ws, $ver_id, 'active') ON CONFLICT (workspace_id) DO UPDATE SET plan_version_id = EXCLUDED.plan_version_id, state = 'active'".exec()?
+
+            // Create token with read + run scopes and approval_mode ON.
+            let created = create_agent_token(ws, owner, "Claude Assistant", ["sources:read", "pipelines:read", "pipelines:run"], true, 30)?
+            assert created.token.starts_with("kd_ag_")
+            // Stored hash never equals plaintext token.
+            let tokens = list_workspace_tokens(ws)?
+            assert tokens.len() == 1
+            assert tokens[0].id == created.id
+
+            // initialize works & marks data_only = true.
+            let init_res = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"1","method":"initialize","params_json":"{}"}"#)?
+            assert init_res.data_only
+            assert init_res.result_json.contains("kdata-mcp")
+
+            // tools/list hides tools outside granted scopes (e.g. query_gold requires data:query).
+            let list_res = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"2","method":"tools/list","params_json":"{}"}"#)?
+            assert list_res.result_json.contains("list_sources")
+            assert !list_res.result_json.contains("query_gold")
+
+            // Scope enforcement: calling query_gold without data:query returns Forbidden.
+            let denied = try {
+                let _ = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"3","method":"tools/call","params_json":"{\"name\":\"query_gold\",\"arguments_json\":\"{\\\"sql\\\":\\\"SELECT 1\\\"}\"}"}"#)?
+                AgentError.Internal
+            } catch { e => e }
+            assert denied == AgentError.Forbidden
+
+            // Approval mode: mutating run_pipeline creates a pending proposal instead of executing.
+            let p_id = pipelines.create_pipeline(ws, owner, "mcp_pipe_${tag}", "src")?
+            let run_res = handle_mcp_rpc(ws, created.token, "{\"jsonrpc\":\"2.0\",\"id\":\"4\",\"method\":\"tools/call\",\"params_json\":\"{\\\"name\\\":\\\"run_pipeline\\\",\\\"arguments_json\\\":\\\"{\\\\\\\"pipeline_id\\\\\\\":\\\\\\\"${p_id}\\\\\\\"}\\\"}\"}")?
+            assert run_res.result_json.contains("pending_approval")
+            let proposals = list_workspace_proposals(ws)?
+            assert proposals.len() == 1
+            assert proposals[0].state == "pending"
+            reject_proposal(ws, owner, proposals[0].id)?
+            let after_rej = list_workspace_proposals(ws)?
+            assert after_rej[0].state == "rejected"
+
+            // Audit trail records actor = agent:<token_id> and owning user.
+            let saw_agent_audit = false
+            for ev in audit.list_events_for_reader(ws, 50)? {
+                if ev.actor_id == "agent:${created.id}" && ev.detail.contains(owner) { saw_agent_audit = true }
+            }
+            assert saw_agent_audit
+
+            // Cross-workspace isolation: token from ws cannot access another workspace.
+            let ws_other = workspaces.create_workspace(owner, "Other", "oth-${tag}")?
+            let cross = try {
+                let _ = handle_mcp_rpc(ws_other, created.token, r#"{"jsonrpc":"2.0","id":"5","method":"initialize","params_json":"{}"}"#)?
+                AgentError.Internal
+            } catch { e => e }
+            assert cross == AgentError.Forbidden
+
+            // Revoked token is rejected immediately.
+            revoke_agent_token(ws, owner, created.id)?
+            let revoked = try {
+                let _ = handle_mcp_rpc(ws, created.token, r#"{"jsonrpc":"2.0","id":"6","method":"initialize","params_json":"{}"}"#)?
+                AgentError.Internal
+            } catch { e => e }
+            assert revoked == AgentError.Unauthenticated
+        }
+    }
+}

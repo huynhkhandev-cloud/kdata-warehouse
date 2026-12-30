@@ -68,6 +68,9 @@
 | `email.deliveries` | id (pk), workspace_id, template_key, recipient, subject, html_body, text_body, state, reservation_id, idempotency_key, created_at, sent_at | state `queued`, `sent`, `failed`; (workspace_id, idempotency_key) unique |
 | `email.provider_configs` | id (pk), workspace_id, provider_kind, from_address, sealed_secret, enabled, created_at, endpoint | kind `postmark`, `cloudflare`, `smtp`, `http`; one enabled config per workspace |
 | `ai.template_drafts` | id (pk), workspace_id, actor_id, idempotency_key, brief, state, subject, html_body, text_body, tokens_used, error_code, created_at | state `queued`, `done`, `failed`; (workspace_id, idempotency_key) unique |
+| `agent_access.tokens` | id (pk), workspace_id, owner_id, name, token_hash (unique), scopes_csv, approval_mode, rate_limit_per_min, expires_at, revoked_at, last_used_at, created_at | SHA-256 hashed at rest; approval mode default true; rate limit 1–600/min |
+| `agent_access.proposals` | id (pk), workspace_id, token_id → tokens, owner_id, tool_name, arguments_json, state, decided_by, decided_at, result_json, created_at | state `pending`, `approved`, `rejected`; mutating MCP tool proposals |
+| `agent_access.call_log` | id (pk), workspace_id, token_id, tool_name, called_at | per-token rate limiting and monthly call quota counting |
 
 ## commercial and quotas
 

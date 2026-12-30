@@ -245,6 +245,18 @@ Bodies and query structs:
 | GET | `/v1/workspaces/{id}/runs/{run}/nodes` | 621 |
 | POST | `/v1/workspaces/{id}/pipelines/{pipeline}/graph-runs` | 622 |
 
+## MCP server & agent access (ADR-042)
+
+| Method | Path | Route id |
+|---|---|---|
+| POST | `/v1/workspaces/{id}/mcp` | 1600 |
+| POST | `/v1/workspaces/{id}/agent-tokens` | 1601 |
+| GET | `/v1/workspaces/{id}/agent-tokens` | 1602 |
+| DELETE | `/v1/workspaces/{id}/agent-tokens/{token}` | 1603 |
+| GET | `/v1/workspaces/{id}/agent-proposals` | 1604 |
+| POST | `/v1/workspaces/{id}/agent-proposals/{proposal}/approve` | 1605 |
+| POST | `/v1/workspaces/{id}/agent-proposals/{proposal}/reject` | 1606 |
+
 Bodies and query structs:
 
 | Struct | Fields |

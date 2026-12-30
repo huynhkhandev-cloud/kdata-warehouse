@@ -14,6 +14,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
         workspaces.register_workspace_routes(mut b)?
         data_sources.register_data_source_routes(mut b)?
         oauth.register_oauth_routes(mut b)?
+        agent_access.register_agent_routes(mut b)?
         pipelines.register_pipeline_routes(mut b)?
         catalog.register_catalog_routes(mut b)?
         platform_admin.register_admin_routes(mut b)?
@@ -47,6 +48,7 @@ layer KdataApp: http.App needs { sql.Db, std.sys.Random, std.sys.Env } {
                 oauth.handle_oauth_request(req, master_key_or_empty())
             }
         }
+        if agent_access.owns_route(route) { return agent_access.handle_agent_request(req) }
         if pipelines.owns_route(route) { return pipelines.handle_pipeline_request(req) }
         if catalog.owns_route(route) { return catalog.handle_catalog_request(req) }
         if platform_admin.owns_route(route) { return platform_admin.handle_admin_request(req) }

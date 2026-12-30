@@ -1,0 +1,125 @@
+namespace agent_access;
+
+@derive(std.Json)
+pub struct CreateTokenBody {
+    pub name: str,
+    pub scopes: Vec<str>,
+    pub approval_mode: bool = true,
+    pub expires_days: i64 = 30,
+}
+
+@derive(std.Json)
+pub struct TokenSummaryBody {
+    pub id: str,
+    pub name: str,
+    pub scopes: str,
+    pub approval_mode: bool,
+    pub expires_at: str,
+    pub last_used_at: str,
+    pub revoked: bool,
+}
+
+@derive(std.Json)
+pub struct TokenListBody { pub tokens: Vec<TokenSummaryBody> }
+
+@derive(std.Json)
+pub struct ProposalBody {
+    pub id: str,
+    pub token_id: str,
+    pub owner_id: str,
+    pub tool_name: str,
+    pub arguments_json: str,
+    pub state: str,
+    pub decided_by: str,
+    pub result_json: str,
+    pub created_at: str,
+}
+
+@derive(std.Json)
+pub struct ProposalListBody { pub proposals: Vec<ProposalBody> }
+
+@derive(std.Json)
+pub struct ProposalApproveResultBody { pub result_json: str }
+
+/// Route ids 1600-1699 belong to agent_access / MCP.
+pub const ROUTE_MCP_RPC: u32 = 1600u32
+pub const ROUTE_CREATE_TOKEN: u32 = 1601u32
+pub const ROUTE_LIST_TOKENS: u32 = 1602u32
+pub const ROUTE_REVOKE_TOKEN: u32 = 1603u32
+pub const ROUTE_LIST_PROPOSALS: u32 = 1604u32
+pub const ROUTE_APPROVE_PROPOSAL: u32 = 1605u32
+pub const ROUTE_REJECT_PROPOSAL: u32 = 1606u32
+
+pub fn register_agent_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/v1/workspaces/{id}/mcp", ROUTE_MCP_RPC)?
+    b.add(.Post, "/v1/workspaces/{id}/agent-tokens", ROUTE_CREATE_TOKEN)?
+    b.add(.Get, "/v1/workspaces/{id}/agent-tokens", ROUTE_LIST_TOKENS)?
+    b.add(.Delete, "/v1/workspaces/{id}/agent-tokens/{token}", ROUTE_REVOKE_TOKEN)?
+    b.add(.Get, "/v1/workspaces/{id}/agent-proposals", ROUTE_LIST_PROPOSALS)?
+    b.add(.Post, "/v1/workspaces/{id}/agent-proposals/{proposal}/approve", ROUTE_APPROVE_PROPOSAL)?
+    b.add(.Post, "/v1/workspaces/{id}/agent-proposals/{proposal}/reject", ROUTE_REJECT_PROPOSAL)?
+}
+
+pub fn owns_route(route_id: u32) -> bool { route_id >= 1600u32 && route_id < 1700u32 }
+
+fn error_response(e: AgentError) -> http.Response {
+    http.Response.error_json(agent_http_status(e), "agent_access_error", "agent access request failed")
+}
+
+fn extract_bearer_token(req: http.Request) -> str {
+    let .Some(auth) = req.header("authorization") else { return "" }
+    if auth.starts_with("Bearer ") { return auth.replace("Bearer ", "") }
+    ""
+}
+
+pub fn handle_agent_request(req: http.Request) -> http.Response needs { sql.Db, std.sys.Random } {
+    let .Some(workspace_id) = req.param(0) else { return error_response(AgentError.NotFound) }
+    if req.route_id() == ROUTE_MCP_RPC {
+        let token = extract_bearer_token(req)
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let res = try { handle_mcp_rpc(workspace_id, token, body)? } catch { e => return error_response(e) }
+        return http.Response.json(200u16, res)
+    }
+    let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
+    match req.route_id() {
+        ROUTE_CREATE_TOKEN => {
+            let body = try { req.json<CreateTokenBody>()? } catch { http.Answered { answer } => return answer }
+            let res = try { create_agent_token(workspace_id, caller.user_id, body.name, body.scopes, body.approval_mode, body.expires_days)? } catch { e => return error_response(e) }
+            http.Response.json(201u16, res)
+        },
+        ROUTE_LIST_TOKENS => {
+            let _ = authorize_admin(workspace_id, caller.user_id) catch { e => return error_response(e) }
+            let rows = try { list_workspace_tokens(workspace_id)? } catch { _ => return error_response(AgentError.Storage) }
+            let items: Vec<TokenSummaryBody> = []
+            for r in rows {
+                items.push(TokenSummaryBody { id: r.id.clone(), name: r.name.clone(), scopes: r.scopes_csv.clone(), approval_mode: r.approval_mode, expires_at: r.expires_at.clone(), last_used_at: r.last_used_at.clone(), revoked: r.is_revoked })
+            }
+            http.Response.json(200u16, TokenListBody { tokens: items })
+        },
+        ROUTE_REVOKE_TOKEN => {
+            let .Some(tok_id) = req.param(1) else { return error_response(AgentError.NotFound) }
+            try { revoke_agent_token(workspace_id, caller.user_id, tok_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        ROUTE_LIST_PROPOSALS => {
+            let _ = authorize_admin(workspace_id, caller.user_id) catch { e => return error_response(e) }
+            let rows = try { list_workspace_proposals(workspace_id)? } catch { _ => return error_response(AgentError.Storage) }
+            let items: Vec<ProposalBody> = []
+            for r in rows {
+                items.push(ProposalBody { id: r.id.clone(), token_id: r.token_id.clone(), owner_id: r.owner_id.clone(), tool_name: r.tool_name.clone(), arguments_json: r.arguments_json.clone(), state: r.state.clone(), decided_by: r.decided_by.clone(), result_json: r.result_json.clone(), created_at: r.created_at.clone() })
+            }
+            http.Response.json(200u16, ProposalListBody { proposals: items })
+        },
+        ROUTE_APPROVE_PROPOSAL => {
+            let .Some(prop_id) = req.param(1) else { return error_response(AgentError.NotFound) }
+            let out = try { approve_proposal(workspace_id, caller.user_id, prop_id)? } catch { e => return error_response(e) }
+            http.Response.json(200u16, ProposalApproveResultBody { result_json: out })
+        },
+        ROUTE_REJECT_PROPOSAL => {
+            let .Some(prop_id) = req.param(1) else { return error_response(AgentError.NotFound) }
+            try { reject_proposal(workspace_id, caller.user_id, prop_id)? } catch { e => return error_response(e) }
+            http.Response.no_content()
+        },
+        _ => http.Response.error_json(404u16, "not_found", "route not found"),
+    }
+}

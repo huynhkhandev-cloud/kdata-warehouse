@@ -1,0 +1,111 @@
+namespace agent_access;
+
+pub const MCP_FEATURE_KEY: str = "mcp.enabled"
+pub const MCP_MONTHLY_CALL_LIMIT: i64 = 10000
+pub const MCP_MAX_QUERY_ROWS: i64 = 100
+
+@derive(Copy, Eq, Show)
+pub enum AgentError {
+    Unauthenticated,
+    Forbidden,
+    PlanGated,
+    RateLimited,
+    QuotaExceeded,
+    NotFound,
+    InvalidRequest,
+    Storage,
+    Internal,
+}
+
+pub fn agent_http_status(e: AgentError) -> u16 {
+    match e {
+        AgentError.Unauthenticated => 401u16,
+        AgentError.Forbidden => 403u16,
+        AgentError.PlanGated => 402u16,
+        AgentError.RateLimited => 429u16,
+        AgentError.QuotaExceeded => 429u16,
+        AgentError.NotFound => 404u16,
+        AgentError.InvalidRequest => 422u16,
+        AgentError.Storage => 503u16,
+        AgentError.Internal => 500u16,
+    }
+}
+
+pub fn is_valid_scope(scope: str) -> bool {
+    match scope {
+        "sources:read" => true,
+        "pipelines:read" => true,
+        "pipelines:run" => true,
+        "pipelines:edit" => true,
+        "data:query" => true,
+        _ => false,
+    }
+}
+
+pub fn token_has_scope(scopes_csv: str, required: str) -> bool {
+    let parts = std.text.split(scopes_csv, ",")
+    for p in parts {
+        if p.trim() == required { return true }
+    }
+    false
+}
+
+pub fn hash_agent_token(raw_token: str) -> str {
+    kernel.hex_encode(std.crypto.sha256(std.bytes.of_str(raw_token))[0..32])
+}
+
+@derive(std.Json)
+pub struct McpToolSpec {
+    pub name: str,
+    pub scope: str,
+    pub mutating: bool,
+    pub description: str,
+}
+
+/// All 11 MCP tools defined by ADR-042. Mutating tools require approval mode confirmation by default.
+pub fn list_mcp_tools() -> Vec<McpToolSpec> {
+    [
+        McpToolSpec { name: "list_sources", scope: "sources:read", mutating: false, description: "List connected workspace data sources (no secrets)." },
+        McpToolSpec { name: "discover_source", scope: "sources:read", mutating: false, description: "Discover objects/tables inside a connected source." },
+        McpToolSpec { name: "list_pipelines", scope: "pipelines:read", mutating: false, description: "List workspace pipelines and schedules." },
+        McpToolSpec { name: "get_pipeline", scope: "pipelines:read", mutating: false, description: "Read one pipeline detail and draft." },
+        McpToolSpec { name: "validate_pipeline", scope: "pipelines:read", mutating: false, description: "Dry-validate a pipeline DAG document." },
+        McpToolSpec { name: "get_run", scope: "pipelines:read", mutating: false, description: "Read one pipeline run state and row counts." },
+        McpToolSpec { name: "run_pipeline", scope: "pipelines:run", mutating: true, description: "Trigger execution of a published pipeline version." },
+        McpToolSpec { name: "cancel_run", scope: "pipelines:run", mutating: true, description: "Cancel a queued pipeline run." },
+        McpToolSpec { name: "set_schedule", scope: "pipelines:run", mutating: true, description: "Configure a cron schedule on a pipeline." },
+        McpToolSpec { name: "edit_pipeline", scope: "pipelines:edit", mutating: true, description: "Save an updated draft graph (never overwrites published version)." },
+        McpToolSpec { name: "query_gold", scope: "data:query", mutating: false, description: "Run a read-only, row-capped SELECT against golds via tenant gateway." },
+    ]
+}
+
+pub fn find_mcp_tool(name: str) -> Option<McpToolSpec> {
+    let all = list_mcp_tools()
+    for tool in move all {
+        if tool.name == name { return .Some(tool) }
+    }
+    .None
+}
+
+@derive(std.Json)
+pub struct JsonRpcRequest {
+    pub jsonrpc: str = "2.0",
+    pub id: str = "1",
+    pub method: str,
+    pub params_json: str = "{}",
+}
+
+@derive(std.Json)
+pub struct ToolCallParams {
+    pub name: str,
+    pub arguments_json: str = "{}",
+}
+
+@derive(std.Json)
+pub struct JsonRpcResponse {
+    pub jsonrpc: str,
+    pub id: str,
+    pub result_json: str,
+    pub error_message: str,
+    pub data_only: bool,
+}
