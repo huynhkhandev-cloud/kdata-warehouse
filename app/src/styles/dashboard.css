@@ -1,0 +1,147 @@
+.kdata-app {
+  --d-ink: #102033;
+  --d-muted: #435c75;
+  --d-accent: #0a6ad4;
+  --d-accent-hi: #1680f5;
+  --d-line: #c5d8e8;
+  --d-surface: rgba(255, 255, 255, 0.78);
+  --d-field: rgba(255, 255, 255, 0.92);
+  --d-danger: #a02525;
+  --d-danger-bg: #fdf1f1;
+  --d-bg: linear-gradient(180deg, #b5cde2 0%, #dbe8f2 34%, #eef4f9 100%);
+  font-family: 'Be Vietnam Pro', var(--font-sans);
+  color: var(--d-ink);
+  background: var(--d-bg);
+  min-height: 100dvh;
+}
+
+.kdata-app[data-theme='dark'] {
+  --d-ink: #e6eef7;
+  --d-muted: #9fb3c8;
+  --d-accent: #4da3ff;
+  --d-accent-hi: #7bb9ff;
+  --d-line: #2a3b50;
+  --d-surface: rgba(20, 32, 48, 0.78);
+  --d-field: rgba(12, 22, 34, 0.9);
+  --d-danger: #ff9b9b;
+  --d-danger-bg: #3a1c1c;
+  --d-bg: linear-gradient(180deg, #0b1522 0%, #0e1b2b 50%, #0a1420 100%);
+  color-scheme: dark;
+}
+
+.kdata-app .d-card {
+  background: var(--d-surface);
+  border: 1px solid var(--d-line);
+  border-radius: 24px;
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 24px 52px -26px rgba(14, 42, 74, 0.35);
+}
+.kdata-app .d-row {
+  background: var(--d-surface);
+  border: 1px solid var(--d-line);
+  border-radius: 16px;
+}
+.kdata-app .d-input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--d-ink);
+  background: var(--d-field);
+  border: 1px solid var(--d-line);
+  border-radius: 12px;
+}
+.kdata-app .d-input:focus-visible,
+.kdata-app .d-btn:focus-visible,
+.kdata-app a:focus-visible {
+  outline: 2px solid var(--d-accent);
+  outline-offset: 2px;
+}
+.kdata-app .d-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+}
+.kdata-app .d-muted {
+  color: var(--d-muted);
+}
+.kdata-app .d-accent {
+  color: var(--d-accent);
+}
+.kdata-app .d-btn {
+  cursor: pointer;
+  border-radius: 999px;
+  padding: 8px 16px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  transition:
+    background-color 0.2s,
+    transform 0.2s;
+}
+.kdata-app .d-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.kdata-app .d-btn:not(:disabled):active {
+  transform: scale(0.97);
+}
+.kdata-app .d-btn-primary {
+  background: var(--d-accent);
+  color: #fff;
+  border: 1px solid transparent;
+}
+.kdata-app[data-theme='dark'] .d-btn-primary {
+  color: #06121f;
+}
+.kdata-app .d-btn-primary:not(:disabled):hover {
+  background: var(--d-accent-hi);
+}
+.kdata-app .d-btn-quiet {
+  background: var(--d-surface);
+  color: var(--d-ink);
+  border: 1px solid var(--d-line);
+}
+.kdata-app .d-btn-danger {
+  background: var(--d-surface);
+  color: var(--d-danger);
+  border: 1px solid var(--d-danger);
+}
+.kdata-app .d-alert {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--d-danger);
+  background: var(--d-danger-bg);
+  border: 1px solid var(--d-danger);
+  border-radius: 12px;
+}
+.kdata-app table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.kdata-app th,
+.kdata-app td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--d-line);
+}
+.kdata-app th {
+  color: var(--d-muted);
+  font-weight: 600;
+}
+.kdata-app .pv-node {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kdata-app * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

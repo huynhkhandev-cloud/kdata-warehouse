@@ -10,6 +10,7 @@ import {
 } from '@xyflow/react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import NodeConfigForm from './node-config-form.tsx'
 import {
   checkEdgeCompatibility,
   layerBadgeClass,
@@ -380,7 +381,7 @@ export default function PipelineCanvas({
                     onClick={() => addNode(spec)}
                     className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold ${layerBadgeClass(spec.layer)}`}
                   >
-                    {spec.display_name}
+                    {t(`pipelines.nodeNames.${spec.type}`, { defaultValue: spec.display_name })}
                   </button>
                 ))}
             </div>
@@ -409,15 +410,13 @@ export default function PipelineCanvas({
             <div className="grid gap-2.5 text-xs">
               <p className="m-0 font-bold">{selectedSpec?.display_name ?? selectedNode.type}</p>
               <p className="d-muted m-0 text-[11px]">{selectedSpec?.description}</p>
-              <label className="grid gap-1 font-semibold">
-                JSON config
-                <textarea
-                  rows={5}
-                  value={selectedNode.config_json}
-                  onChange={(e) => updateSelectedConfig(e.target.value)}
-                  className="d-input font-mono text-[11px]"
-                />
-              </label>
+              <NodeConfigForm
+                workspaceId={workspaceId}
+                node={selectedNode}
+                nodes={graph.nodes}
+                edges={graph.edges}
+                onChange={updateSelectedConfig}
+              />
               <label className="grid gap-1 font-semibold">
                 {t('pipelines.connectLabel')}
                 <div className="flex gap-1.5">

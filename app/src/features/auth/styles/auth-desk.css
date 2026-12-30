@@ -1,0 +1,557 @@
+/*
+ * KTask-inspired macOS Liquid Glass Lock-Screen Desk for KData authentication.
+ * Calibrated for Light ("Glacial Mist") and Dark ("Obsidian Sapphire") themes.
+ */
+.kd-glass-scope {
+  --lg-tint: rgb(255 255 255 / 0.46);
+  --lg-tint-strong: rgb(255 255 255 / 0.72);
+  --lg-rim: rgb(255 255 255 / 0.84);
+  --lg-edge: rgb(12 29 49 / 0.09);
+  --lg-shadow: 0 26px 64px -24px rgb(13 40 72 / 0.32), 0 2px 10px rgb(13 40 72 / 0.08);
+  --wall-base: #dde9f5;
+  --wall-opacity: 0.78;
+  --auth-text: var(--kd-text, #0c1d31);
+  --auth-muted: var(--kd-text-muted, #425c77);
+  --auth-accent: var(--kd-accent, #0a6ad4);
+  --auth-line: rgb(12 29 49 / 0.12);
+  font-family: var(--font-sans);
+  background: var(--wall-base);
+  color: var(--auth-text);
+  overflow-x: clip;
+}
+
+:root[data-theme='dark'] .kd-glass-scope,
+.kdata-app[data-theme='dark'] .kd-glass-scope {
+  --lg-tint: rgb(15 27 48 / 0.52);
+  --lg-tint-strong: rgb(15 27 48 / 0.76);
+  --lg-rim: rgb(186 220 255 / 0.22);
+  --lg-edge: rgb(136 190 255 / 0.18);
+  --lg-shadow: 0 32px 74px -26px rgb(0 4 14 / 0.82), 0 2px 12px rgb(0 4 14 / 0.45);
+  --wall-base: #060c18;
+  --wall-opacity: 0.56;
+  --auth-line: rgb(148 198 255 / 0.16);
+}
+
+.kd-lg {
+  position: relative;
+  isolation: isolate;
+  background: linear-gradient(160deg, rgb(255 255 255 / 0.24), transparent 44%), var(--lg-tint);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid var(--lg-edge);
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    inset 1px 0 0 rgb(255 255 255 / 0.16),
+    inset 0 -1px 1px rgb(255 255 255 / 0.18),
+    inset 0 0 24px rgb(255 255 255 / 0.08),
+    var(--lg-shadow);
+}
+
+.kd-lg-strong {
+  background:
+    linear-gradient(160deg, rgb(255 255 255 / 0.2), transparent 44%), var(--lg-tint-strong);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .kd-lg,
+  .kd-lg-strong {
+    background: var(--kd-pill-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.kd-lg-track {
+  background: rgb(12 29 49 / 0.08);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.12);
+}
+
+:root[data-theme='dark'] .kd-lg-track,
+.kdata-app[data-theme='dark'] .kd-lg-track {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.kd-lg-thumb {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.96), rgb(255 255 255 / 0.74));
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 4px 12px -3px rgb(13 40 72 / 0.3);
+}
+
+:root[data-theme='dark'] .kd-lg-thumb,
+.kdata-app[data-theme='dark'] .kd-lg-thumb {
+  background: linear-gradient(180deg, rgb(56 139 253 / 0.34), rgb(30 64 118 / 0.24));
+  box-shadow:
+    inset 0 1px 0 rgb(186 220 255 / 0.34),
+    0 4px 12px -3px rgb(0 0 0 / 0.55);
+}
+
+/* Ambient wallpaper breathing motion */
+@media (prefers-reduced-motion: no-preference) {
+  .kd-glass-scope [data-blob] {
+    animation: kd-blob-drift 14s ease-in-out infinite alternate;
+  }
+  .kd-glass-scope [data-blob]:nth-child(even) {
+    animation-duration: 18s;
+    animation-direction: alternate-reverse;
+  }
+}
+
+@keyframes kd-blob-drift {
+  to {
+    translate: 5vw -4vh;
+  }
+}
+
+/* Tactile floating-label field boxes */
+.kd-field-group {
+  display: grid;
+  align-items: start;
+  gap: 12px;
+}
+
+.kd-field-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  padding-inline: 15px 10px;
+  overflow: hidden;
+  border-radius: 18px;
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-tint-strong);
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    0 10px 24px -20px rgb(13 40 72 / 0.48);
+  transition:
+    background 0.25s,
+    border-color 0.25s;
+}
+
+.kd-field-row::before {
+  content: '';
+  position: absolute;
+  inset: 11px auto 11px 0;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: linear-gradient(180deg, #38bdf8, #0a6ad4 58%, #14b8a6);
+  transform: scaleY(0);
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kd-field-row.has-error {
+  border-color: rgb(220 38 38 / 0.45);
+}
+
+.kd-field-row.has-error::before {
+  background: linear-gradient(180deg, #f87171, #dc2626);
+}
+
+.kd-field-row:focus-within {
+  border-color: color-mix(in srgb, var(--auth-accent) 56%, transparent);
+  background: color-mix(in srgb, var(--auth-accent) 8%, var(--lg-tint-strong));
+}
+
+.kd-field-row:focus-within::before,
+.kd-field-row.has-error::before {
+  transform: scaleY(1);
+}
+
+.kd-field-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--auth-muted);
+  transition:
+    color 0.25s,
+    scale 0.25s;
+}
+
+.kd-field-row:focus-within .kd-field-icon {
+  color: var(--auth-accent);
+  scale: 1.14;
+}
+
+.kd-field-box {
+  position: relative;
+}
+
+.kd-field-box input {
+  width: 100%;
+  height: 56px;
+  padding-top: 18px;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--auth-text);
+  outline: none;
+}
+
+.kd-field-box input::placeholder {
+  color: transparent;
+  font-weight: 400;
+}
+
+.kd-field-box input:focus::placeholder {
+  color: color-mix(in srgb, var(--auth-muted) 68%, transparent);
+}
+
+.kd-field-box label {
+  position: absolute;
+  left: 0;
+  top: 18px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--auth-muted);
+  pointer-events: none;
+  transform-origin: left top;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kd-field-box input:focus + label,
+.kd-field-box input:not(:placeholder-shown) + label,
+.kd-field-box input:autofill + label {
+  transform: translateY(-11px) scale(0.76);
+}
+
+.kd-field-reveal {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  color: var(--auth-muted);
+  cursor: pointer;
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+
+.kd-field-reveal:hover {
+  background: color-mix(in srgb, var(--auth-text) 8%, transparent);
+  color: var(--auth-text);
+}
+
+.kd-field-meter {
+  position: absolute;
+  inset: auto 14px 0 47px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding-bottom: 5px;
+}
+
+.kd-field-meter span {
+  height: 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--auth-text) 12%, transparent);
+  transition: background 0.3s;
+}
+
+.kd-field-note {
+  grid-column: 2 / -1;
+  display: none;
+  margin: 0;
+  padding-bottom: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--auth-muted);
+}
+
+.kd-field-row:focus-within .kd-field-note {
+  display: block;
+}
+
+.kd-field-row.has-error .kd-field-note {
+  display: block;
+  color: #dc2626;
+  font-weight: 600;
+}
+
+:root[data-theme='dark'] .kd-field-row.has-error .kd-field-note,
+.kdata-app[data-theme='dark'] .kd-field-row.has-error .kd-field-note {
+  color: #fca5a5;
+}
+
+/* Primary sapphire action pill */
+.kd-submit-pill {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  height: 50px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(102deg, #074799, #0d72e4 52%, #0284c7);
+  color: #fff;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.42),
+    0 14px 28px -12px rgb(10 106 212 / 0.65);
+  transition:
+    transform 0.2s,
+    filter 0.2s;
+}
+
+.kd-submit-pill:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.kd-submit-pill:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.kd-submit-pill:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.kd-submit-arrow {
+  display: inline-flex;
+  transition: translate 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kd-submit-pill:hover .kd-submit-arrow {
+  translate: 4px 0;
+}
+
+/* OIDC provider pills */
+.kd-provider-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 46px;
+  border-radius: 999px;
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-tint-strong);
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    0 8px 20px -14px rgb(13 40 72 / 0.52);
+  color: var(--auth-text);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  transition:
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.2s;
+}
+
+.kd-provider-pill:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--auth-accent) 42%, var(--lg-edge));
+}
+
+/* Status & alert banners */
+.kd-auth-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-radius: 16px;
+  padding: 11px 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 500;
+  border: 1px solid var(--lg-edge);
+}
+
+.kd-auth-banner[data-tone='info'] {
+  background: rgb(14 116 228 / 0.11);
+  border-color: rgb(14 116 228 / 0.28);
+  color: var(--auth-text);
+}
+
+.kd-auth-banner[data-tone='success'] {
+  background: rgb(5 150 105 / 0.12);
+  border-color: rgb(5 150 105 / 0.3);
+  color: var(--auth-text);
+}
+
+.kd-auth-banner[data-tone='warning'] {
+  background: rgb(217 119 6 / 0.13);
+  border-color: rgb(217 119 6 / 0.34);
+  color: var(--auth-text);
+}
+
+.kd-auth-banner[data-tone='error'] {
+  background: rgb(220 38 38 / 0.12);
+  border-color: rgb(220 38 38 / 0.35);
+  color: #b91c1c;
+}
+
+:root[data-theme='dark'] .kd-auth-banner[data-tone='error'],
+.kdata-app[data-theme='dark'] .kd-auth-banner[data-tone='error'] {
+  color: #fecaca;
+}
+
+/* Stage padding and shadow-safe negative margins */
+.kd-auth-scroll {
+  --pad-x: 32px;
+  --pad-y: 28px;
+  padding: var(--pad-y) var(--pad-x);
+}
+
+.kd-auth-stage {
+  margin: 0 calc(-1 * var(--pad-x)) calc(-1 * var(--pad-y));
+}
+
+.kd-auth-stage-body {
+  padding: 0 var(--pad-x) var(--pad-y);
+}
+
+.kd-auth-form > .grid,
+.kd-auth-form form {
+  gap: 16px;
+}
+
+/* Panel morphing: registration widens to 2 columns on >= 640px so height stays compact */
+.kd-auth-panel {
+  transition: max-width 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: kd-panel-in 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (min-width: 640px) {
+  .kd-auth-panel:has(input[autocomplete='name']) {
+    max-width: 560px;
+  }
+  .kd-field-group:has(input[autocomplete='name']) {
+    grid-template-columns: 1fr 1fr;
+  }
+  .kd-field-group:has(input[autocomplete='name']) > .kd-field-row:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Like macOS lock screen: an alert shakes the glass window */
+.kd-auth-panel:has(.kd-auth-form [role='alert']) {
+  animation:
+    kd-panel-in 0.8s cubic-bezier(0.16, 1, 0.3, 1) both,
+    kd-panel-shake 0.45s;
+}
+
+/* Rotating conic sapphire-amber-teal ring around the KData prism emblem */
+.kd-auth-avatar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(#0a6ad4, #38bdf8, #14b8a6, #f59e0b, #0a6ad4);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
+  animation: kd-avatar-turn 5.5s linear infinite;
+}
+
+.kd-desk-time {
+  background: linear-gradient(
+    180deg,
+    var(--auth-text),
+    color-mix(in srgb, var(--auth-text) 42%, transparent)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Focus mode: while typing in any auth input, the desk widgets step back */
+.kd-desk-widget {
+  transition:
+    opacity 0.4s,
+    filter 0.4s,
+    scale 0.4s;
+}
+
+.kd-desk:has(.kd-auth-form input:focus) .kd-desk-widget {
+  opacity: 0.38;
+  filter: blur(4px);
+  scale: 0.94;
+}
+
+/* Short viewports: keep everything inside one non-scrolling screen */
+@media (max-height: 720px) {
+  .kd-auth-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .kd-auth-scroll {
+    --pad-x: 26px;
+    --pad-y: 20px;
+  }
+  .kd-auth-form {
+    margin-top: 16px;
+  }
+  .kd-auth-form > .grid,
+  .kd-auth-form form {
+    gap: 12px;
+  }
+  .kd-field-group {
+    gap: 10px;
+  }
+  .kd-field-box input {
+    height: 50px;
+  }
+  .kd-field-box label {
+    top: 15px;
+  }
+  .kd-submit-pill {
+    height: 46px;
+  }
+  .kd-desk > nav[data-auth-dock] {
+    scale: 0.74;
+    transform-origin: bottom;
+    bottom: 6px;
+  }
+  .kd-desk > main {
+    padding-top: 68px;
+    padding-bottom: 62px;
+  }
+}
+
+@keyframes kd-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(56px) scale(0.88);
+  }
+}
+
+@keyframes kd-panel-shake {
+  20%,
+  60% {
+    transform: translateX(-11px);
+  }
+  40%,
+  80% {
+    transform: translateX(11px);
+  }
+}
+
+@keyframes kd-avatar-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kd-auth-panel,
+  .kd-auth-panel:has(.kd-auth-form [role='alert']),
+  .kd-auth-avatar::before {
+    animation: none;
+  }
+}

@@ -3,9 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { NavLink } from 'react-router'
 import type UseAnimations from 'react-useanimations'
 import cpu from 'react-useanimations/lib/cpu'
-import gitMerge from 'react-useanimations/lib/gitMerge'
 import home from 'react-useanimations/lib/home'
-import layers from 'react-useanimations/lib/layers'
 import pieChart from 'react-useanimations/lib/pieChart'
 import users from 'react-useanimations/lib/users'
 import { useWorkspaceCounts } from '../../features/workspaces/hooks/use-workspace-counts.ts'
@@ -55,6 +53,8 @@ export function RailNav({ workspaceId }: { workspaceId: string }) {
   const { t } = useTranslation()
   const c = useWorkspaceCounts(workspaceId)
   const flow = [
+    { to: '/app/sources', label: 'sources.nav', n: undefined },
+    { to: '/app/pipelines', label: 'pipelines.nav', n: undefined },
     { to: '/app/datasets', label: 'workspaces.tabs.datasets', n: c.datasets },
     { to: '/app/metrics', label: 'workspaces.tabs.metrics', n: c.metrics },
     { to: '/app/dashboards', label: 'workspaces.tabs.dashboards', n: c.dashboards },
@@ -67,22 +67,13 @@ export function RailNav({ workspaceId }: { workspaceId: string }) {
         <Tile animation={home} />
         <span className="grow side-text">{t('shell.overview')}</span>
       </NavLink>
-      <NavLink to="/app/sources" className={linkClass} title={t('sources.nav')}>
-        <Tile animation={layers} />
-        <span className="grow side-text">{t('sources.nav')}</span>
-      </NavLink>
-      <NavLink to="/app/pipelines" className={linkClass} title={t('pipelines.nav')}>
-        <Tile animation={gitMerge} />
-        <span className="grow side-text">{t('pipelines.nav')}</span>
-      </NavLink>
-
       <p className="nav-group side-text">{t('shell.flow')}</p>
       <div className="flow">
         {flow.map((n) => (
           <NavLink key={n.to} to={n.to} className={linkClass} title={t(n.label)}>
             <span className={`node ${(n.n ?? 0) > 0 ? 'node-on' : ''}`} aria-hidden />
             <span className="grow side-text">{t(n.label)}</span>
-            <span className="num side-text">{n.n ?? '–'}</span>
+            {n.n === undefined ? null : <span className="num side-text">{n.n ?? '–'}</span>}
           </NavLink>
         ))}
       </div>
