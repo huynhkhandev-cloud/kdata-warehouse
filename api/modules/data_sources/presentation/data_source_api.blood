@@ -101,10 +101,15 @@ pub const ROUTE_TEST_SOURCE: u32 = 510u32
 pub const ROUTE_DISCOVER_SOURCE: u32 = 511u32
 pub const ROUTE_PREVIEW_SOURCE: u32 = 512u32
 pub const ROUTE_LIST_CATALOG_SOURCES: u32 = 513u32
+@derive(std.Json)
+pub struct AdPresetListBody { pub presets: Vec<AdReportPreset> }
+
 pub const ROUTE_LAND_BRONZE: u32 = 514u32
+pub const ROUTE_LIST_AD_PRESETS: u32 = 515u32
 
 pub fn register_data_source_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/v1/connectors", ROUTE_LIST_CONNECTORS)?
+    b.add(.Get, "/v1/connectors/ad-presets", ROUTE_LIST_AD_PRESETS)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources", ROUTE_REGISTER_SOURCE)?
     b.add(.Post, "/v1/workspaces/{id}/data-sources/catalog", ROUTE_REGISTER_CATALOG_SOURCE)?
     b.add(.Get, "/v1/workspaces/{id}/data-sources", ROUTE_LIST_SOURCES)?
@@ -130,6 +135,9 @@ fn error_response(e: DataSourceError) -> http.Response {
 pub fn handle_data_source_request(req: http.Request, master_key: [u8]) -> http.Response needs { sql.Db, std.sys.Random } {
     if req.route_id() == ROUTE_LIST_CONNECTORS {
         return http.Response.json(200u16, ConnectorCatalogBody { connectors: list_catalog_connectors() })
+    }
+    if req.route_id() == ROUTE_LIST_AD_PRESETS {
+        return http.Response.json(200u16, AdPresetListBody { presets: list_ad_report_presets() })
     }
     let caller = try { identity.authenticate_request(req)? } catch { e => return identity.identity_error_response(e) }
     let .Some(workspace_id) = req.param(0) else { return error_response(DataSourceError.NotFound) }

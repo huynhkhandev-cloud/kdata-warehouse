@@ -190,6 +190,7 @@ Bodies and query structs:
 | POST | `/v1/workspaces/{id}/data-sources/{source}/preview` | 512 |
 | GET | `/v1/workspaces/{id}/data-sources/catalog` | 513 |
 | POST | `/v1/workspaces/{id}/data-sources/{source}/land-bronze` | 514 |
+| GET | `/v1/connectors/ad-presets` | 515 |
 
 ## OAuth connections (data sources)
 

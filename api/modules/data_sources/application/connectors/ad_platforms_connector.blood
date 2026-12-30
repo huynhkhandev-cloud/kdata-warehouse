@@ -1,0 +1,266 @@
+namespace data_sources;
+
+/// Default trailing restatement window for ad platforms (ADR-039 / source-catalog.md).
+pub const DEFAULT_AD_WINDOW_DAYS: i64 = 30
+pub const MAX_AD_RATE_LIMIT_RETRIES: u64 = 3u64
+
+/// Data-driven report preset definition (dimensions + metrics + natural key for window upsert).
+@derive(std.Json)
+pub struct AdReportPreset {
+    pub connector_id: str,
+    pub preset_id: str,
+    pub display_name: str,
+    pub natural_key: Vec<str>,
+    pub columns: Vec<DiscoveredColumn>,
+}
+
+@derive(std.Json)
+pub struct AdAccount {
+    pub id: str,
+    pub name: str,
+    pub currency: str,
+}
+
+@derive(std.Json)
+pub struct AdReportResponse {
+    pub rows: Vec<Vec<str>>,
+    pub retry_after_ms: i64,
+}
+
+/// Provider abstraction for Google Ads, Meta Ads, and TikTok Ads.
+/// Real HTTP adapters swap in behind this interface; unit tests use an in-memory fake.
+pub service AdPlatformClient {
+    fn list_accounts(provider: str, access_token: str) -> Vec<AdAccount> fails { ConnectorErrorClass }
+    fn fetch_report(provider: str, account_id: str, preset_id: str, window_days: i64, access_token: str) -> AdReportResponse fails { ConnectorErrorClass }
+}
+
+/// Returns all ad-platform report presets as structured data (never hardcoded inside extractors).
+pub fn list_ad_report_presets() -> Vec<AdReportPreset> {
+    [
+        AdReportPreset {
+            connector_id: "google_ads",
+            preset_id: "campaign_daily",
+            display_name: "Campaign performance (daily)",
+            natural_key: ["report_date", "campaign_id"],
+            columns: [
+                DiscoveredColumn { name: "report_date", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_name", type_name: "text", nullable: true },
+                DiscoveredColumn { name: "impressions", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "clicks", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "spend", type_name: "decimal", nullable: true },
+                DiscoveredColumn { name: "conversions", type_name: "decimal", nullable: true },
+            ],
+        },
+        AdReportPreset {
+            connector_id: "google_ads",
+            preset_id: "ad_group_daily",
+            display_name: "Ad group performance (daily)",
+            natural_key: ["report_date", "ad_group_id"],
+            columns: [
+                DiscoveredColumn { name: "report_date", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "ad_group_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_id", type_name: "text", nullable: true },
+                DiscoveredColumn { name: "impressions", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "clicks", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "spend", type_name: "decimal", nullable: true },
+                DiscoveredColumn { name: "conversions", type_name: "decimal", nullable: true },
+            ],
+        },
+        AdReportPreset {
+            connector_id: "meta_ads",
+            preset_id: "campaign_daily",
+            display_name: "Meta campaign insights (daily)",
+            natural_key: ["report_date", "campaign_id"],
+            columns: [
+                DiscoveredColumn { name: "report_date", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_name", type_name: "text", nullable: true },
+                DiscoveredColumn { name: "impressions", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "clicks", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "spend", type_name: "decimal", nullable: true },
+                DiscoveredColumn { name: "conversions", type_name: "decimal", nullable: true },
+            ],
+        },
+        AdReportPreset {
+            connector_id: "meta_ads",
+            preset_id: "ad_set_daily",
+            display_name: "Meta ad set insights (daily)",
+            natural_key: ["report_date", "ad_set_id"],
+            columns: [
+                DiscoveredColumn { name: "report_date", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "ad_set_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_id", type_name: "text", nullable: true },
+                DiscoveredColumn { name: "impressions", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "clicks", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "spend", type_name: "decimal", nullable: true },
+                DiscoveredColumn { name: "conversions", type_name: "decimal", nullable: true },
+            ],
+        },
+        AdReportPreset {
+            connector_id: "tiktok_ads",
+            preset_id: "campaign_daily",
+            display_name: "TikTok campaign performance (daily)",
+            natural_key: ["report_date", "campaign_id"],
+            columns: [
+                DiscoveredColumn { name: "report_date", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_name", type_name: "text", nullable: true },
+                DiscoveredColumn { name: "impressions", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "clicks", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "spend", type_name: "decimal", nullable: true },
+                DiscoveredColumn { name: "conversions", type_name: "decimal", nullable: true },
+            ],
+        },
+        AdReportPreset {
+            connector_id: "tiktok_ads",
+            preset_id: "ad_daily",
+            display_name: "TikTok ad performance (daily)",
+            natural_key: ["report_date", "ad_id"],
+            columns: [
+                DiscoveredColumn { name: "report_date", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "ad_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "campaign_id", type_name: "text", nullable: true },
+                DiscoveredColumn { name: "impressions", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "clicks", type_name: "bigint", nullable: true },
+                DiscoveredColumn { name: "spend", type_name: "decimal", nullable: true },
+                DiscoveredColumn { name: "conversions", type_name: "decimal", nullable: true },
+            ],
+        },
+    ]
+}
+
+pub fn find_ad_report_preset(connector_id: str, preset_id: str) -> Option<AdReportPreset> {
+    let all = list_ad_report_presets()
+    for preset in move all {
+        if preset.connector_id == connector_id && preset.preset_id == preset_id {
+            return .Some(preset)
+        }
+    }
+    .None
+}
+
+/// Fetches a trailing-window ad report with bounded retries on `RateLimited`.
+/// Returns `(response, attempts_used)`. Auth failures propagate immediately so caller marks `needs_attention`.
+pub fn fetch_ad_report_with_retry(
+    provider: str,
+    account_id: str,
+    preset_id: str,
+    window_days: i64,
+    access_token: str,
+) -> (AdReportResponse, u64) needs { AdPlatformClient } fails { ConnectorErrorClass } {
+    let bounded_days = if window_days < 1 { DEFAULT_AD_WINDOW_DAYS } else if window_days > 365 { 365 } else { window_days }
+    let attempt: u64 = 0
+    while attempt <= MAX_AD_RATE_LIMIT_RETRIES {
+        attempt = attempt + 1
+        let outcome = try {
+            let res = AdPlatformClient.fetch_report(provider, account_id, preset_id, bounded_days, access_token)?
+            return (res, attempt)
+        } catch {
+            ConnectorErrorClass.RateLimited => ConnectorErrorClass.RateLimited,
+            other => fail other,
+        }
+        let _ = outcome
+        if attempt > MAX_AD_RATE_LIMIT_RETRIES { fail ConnectorErrorClass.RateLimited }
+    }
+    fail ConnectorErrorClass.RateLimited
+}
+
+/// Restated-window upsert into a tenant-isolated bronze table keyed by `(tenant_id, <natural_key...>)`.
+/// Re-extracting the same trailing window updates restated metrics in place with ZERO duplicate rows.
+pub fn upsert_window_rows_in_bronze(
+    workspace_id: str,
+    source_id: str,
+    batch_id: str,
+    table_name: str,
+    columns: Vec<DiscoveredColumn>,
+    natural_key: Vec<str>,
+    rows: Vec<Vec<str>>,
+) -> i64 needs { sql.Db } fails { warehouse.WarehouseError } {
+    if natural_key.len() == 0 { fail warehouse.WarehouseError.RowRejected }
+    let safe_table = if warehouse.is_valid_pg_ident(table_name) { table_name } else { sanitize_bronze_table_name(source_id, table_name) }
+    let tcols: Vec<warehouse.TenantColumn> = [
+        warehouse.TenantColumn { name: "_batch_id", type_name: "text", nullable: false },
+        warehouse.TenantColumn { name: "_source_id", type_name: "text", nullable: false },
+        warehouse.TenantColumn { name: "_ingested_at", type_name: "timestamp", nullable: false },
+    ]
+    for col in columns {
+        if warehouse.is_valid_pg_ident(col.name) && col.name != "tenant_id" && !col.name.starts_with("_") {
+            let is_pk = for k in natural_key { if k == col.name { break true } } else { false }
+            tcols.push(warehouse.TenantColumn { name: col.name.clone(), type_name: col.type_name.clone(), nullable: !is_pk })
+        }
+    }
+    warehouse.create_tenant_table("bronzes", safe_table, tcols, natural_key, ["_source_id"])?
+    let part = warehouse.ensure_tenant_partition(workspace_id, "bronzes", safe_table)?
+    // Grant UPDATE specifically on this restated-window table/partition so kdata_ingest can upsert.
+    let _ = sql.unsafe_raw("GRANT UPDATE ON bronzes.${safe_table} TO kdata_ingest").exec() catch { _ => fail warehouse.WarehouseError.Storage }
+    let _ = sql.unsafe_raw("GRANT UPDATE ON bronzes.${part} TO kdata_ingest").exec() catch { _ => fail warehouse.WarehouseError.Storage }
+
+    let .Some(canon) = warehouse.canonical_tenant_uuid(workspace_id) else { fail warehouse.WarehouseError.RowRejected }
+    let conflict_cols = "tenant_id"
+    for k in natural_key { conflict_cols = "${conflict_cols}, \"${k}\"" }
+    let updates = "_batch_id = EXCLUDED._batch_id, _source_id = EXCLUDED._source_id, _ingested_at = now()"
+    for col in columns {
+        if warehouse.is_valid_pg_ident(col.name) && col.name != "tenant_id" && !col.name.starts_with("_") {
+            let is_pk = for k in natural_key { if k == col.name { break true } } else { false }
+            if !is_pk {
+                updates = "${updates}, \"${col.name}\" = EXCLUDED.\"${col.name}\""
+            }
+        }
+    }
+    let upserted: i64 = 0
+    for r in rows {
+        let col_names = "tenant_id, _batch_id, _source_id, _ingested_at"
+        let vals = "'${canon}'::uuid, ${sql_quote_literal(batch_id)}, ${sql_quote_literal(source_id)}, now()"
+        let ci: u64 = 0
+        for col in columns {
+            if warehouse.is_valid_pg_ident(col.name) && col.name != "tenant_id" && !col.name.starts_with("_") {
+                col_names = "${col_names}, \"${col.name}\""
+                let cell = if ci < r.len() { r[ci] } else { "" }
+                vals = "${vals}, ${sql_quote_literal(cell)}"
+            }
+            ci = ci + 1
+        }
+        let stmt = "INSERT INTO bronzes.${safe_table} (${col_names}) VALUES (${vals}) ON CONFLICT (${conflict_cols}) DO UPDATE SET ${updates}"
+        let _ = warehouse.with_tenant_exec(workspace_id, warehouse.WarehouseLayer.Bronzes, warehouse.TenantAccess.Ingest, stmt) catch {
+            _ => fail warehouse.WarehouseError.Storage,
+        }
+        upserted = upserted + 1
+    }
+    upserted
+}
+
+/// Syncs an ad-platform source using `oauth.get_valid_access_token`: refreshes expired tokens,
+/// handles rate-limit retries, upserts trailing-window rows idempotently, and moves the source
+/// to `needs_attention` if authorization fails.
+pub fn sync_ad_platform_window(
+    master_key: [u8],
+    workspace_id: str,
+    source_id: str,
+    provider: str,
+    oauth_connection_id: str,
+    account_id: str,
+    preset_id: str,
+    window_days: i64,
+    table_name: str,
+) -> i64 needs { sql.Db, std.sys.Random, oauth.OAuthProviderClient, AdPlatformClient } fails { DataSourceError } {
+    let .Some(preset) = find_ad_report_preset(provider, preset_id) else { fail DataSourceError.InvalidKind }
+    let access_token = oauth.get_valid_access_token(master_key, workspace_id, oauth_connection_id) catch {
+        _ => {
+            let _ = (try mark_source_needs_attention(workspace_id, source_id, ConnectorErrorClass.Auth, provider, "")).ok()
+            fail DataSourceError.Forbidden
+        }
+    }
+    let (report, _attempts) = fetch_ad_report_with_retry(provider, account_id, preset_id, window_days, access_token) catch {
+        err_class => {
+            if err_class == ConnectorErrorClass.Auth {
+                let _ = (try mark_source_needs_attention(workspace_id, source_id, err_class, provider, "")).ok()
+            }
+            fail DataSourceError.FetchFailed
+        }
+    }
+    let batch_id = kernel.new_identifier() catch { _ => fail DataSourceError.Internal }
+    upsert_window_rows_in_bronze(workspace_id, source_id, batch_id, table_name, preset.columns, preset.natural_key, report.rows) catch {
+        _ => fail DataSourceError.Storage,
+    }
+}

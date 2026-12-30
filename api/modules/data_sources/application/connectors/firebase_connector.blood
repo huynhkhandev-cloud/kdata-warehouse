@@ -1,0 +1,164 @@
+namespace data_sources;
+
+/// Expected top-level shape of an uploaded Firebase service account JSON key.
+/// Validated on upload, sealed immediately with `kernel.seal_secret`, and NEVER echoed back.
+@derive(std.Json)
+pub struct FirebaseServiceAccount {
+    pub r#type: str,
+    pub project_id: str,
+    pub client_email: str,
+    pub private_key: str,
+}
+
+@derive(std.Json)
+pub struct FirebaseConfig {
+    pub project_id: str,
+    pub database_id: str = "(default)",
+    pub updated_at_field: str = "",
+}
+
+@derive(std.Json)
+pub struct FirestoreField {
+    pub key: str,
+    pub value_type: str,
+    pub value_text: str,
+}
+
+@derive(std.Json)
+pub struct FirestoreDocument {
+    pub doc_id: str,
+    pub update_time: str,
+    pub fields: Vec<FirestoreField>,
+    pub raw_json: str,
+}
+
+@derive(std.Json)
+pub struct FirestorePage {
+    pub documents: Vec<FirestoreDocument>,
+    pub next_page_token: str,
+}
+
+/// Provider abstraction for Firestore so unit tests never call real Google APIs.
+pub service FirestoreClient {
+    fn list_collections(project_id: str, database_id: str, auth_token: str) -> Vec<str> fails { ConnectorErrorClass }
+    fn fetch_documents(project_id: str, database_id: str, collection: str, updated_after: str, page_token: str, auth_token: str) -> FirestorePage fails { ConnectorErrorClass }
+}
+
+/// Validates an uploaded Firebase service account JSON without returning or logging its key material.
+/// Returns the validated `project_id` so the caller can pre-fill source configuration.
+pub fn validate_firebase_service_account(raw_json: str) -> str fails { ConnectorErrorClass } {
+    let sa = std.json.decode<FirebaseServiceAccount>(raw_json) catch {
+        _ => fail ConnectorErrorClass.Config,
+    }
+    if sa.r#type != "service_account" { fail ConnectorErrorClass.Config }
+    if sa.project_id.trim().len() == 0 { fail ConnectorErrorClass.Config }
+    if !sa.client_email.contains("@") { fail ConnectorErrorClass.Config }
+    if !sa.private_key.contains("BEGIN PRIVATE KEY") { fail ConnectorErrorClass.Config }
+    sa.project_id.trim()
+}
+
+pub fn map_firestore_type(firestore_type: str) -> str {
+    match firestore_type.trim().lower() {
+        "integer" => "bigint",
+        "double" => "decimal",
+        "boolean" => "boolean",
+        "timestamp" => "timestamp",
+        "map" => "jsonb",
+        "array" => "jsonb",
+        _ => "text",
+    }
+}
+
+/// Flattens a batch of Firestore documents into typed top-level columns plus `_doc_id`,
+/// `_updated_at`, and `_raw_json` (`jsonb`) so nested maps/arrays are preserved without loss.
+pub fn flatten_firestore_documents(docs: Vec<FirestoreDocument>) -> (Vec<DiscoveredColumn>, Vec<Vec<str>>) {
+    let top_keys: Vec<str> = []
+    let top_types: Vec<str> = []
+    for doc in docs {
+        for f in doc.fields {
+            let clean = normalize_sheet_column_name(f.key, 0)
+            let already = for k in top_keys {
+                if k == clean { break true }
+            } else {
+                false
+            }
+            if !already && clean != "tenant_id" && !clean.starts_with("_") {
+                top_keys.push(clean)
+                top_types.push(map_firestore_type(f.value_type))
+            }
+        }
+    }
+    let cols: Vec<DiscoveredColumn> = [
+        DiscoveredColumn { name: "doc_id", type_name: "text", nullable: false },
+        DiscoveredColumn { name: "doc_updated_at", type_name: "timestamp", nullable: true },
+        DiscoveredColumn { name: "raw_json", type_name: "jsonb", nullable: false },
+    ]
+    for i in 0..top_keys.len() {
+        cols.push(DiscoveredColumn { name: top_keys[i].clone(), type_name: top_types[i].clone(), nullable: true })
+    }
+    let rows: Vec<Vec<str>> = []
+    for doc in docs {
+        let row: Vec<str> = [doc.doc_id.clone(), doc.update_time.clone(), doc.raw_json.clone()]
+        for key in top_keys {
+            let val = for f in doc.fields {
+                if normalize_sheet_column_name(f.key, 0) == key { break f.value_text.clone() }
+            } else {
+                ""
+            }
+            row.push(val)
+        }
+        rows.push(row)
+    }
+    (cols, rows)
+}
+
+/// Discovers Firestore collections as catalog `DiscoveredObject` entries.
+pub fn discover_firestore_collections(
+    project_id: str,
+    database_id: str,
+    auth_token: str,
+) -> Vec<DiscoveredObject> needs { FirestoreClient } fails { ConnectorErrorClass } {
+    let names = FirestoreClient.list_collections(project_id, database_id, auth_token)?
+    let out: Vec<DiscoveredObject> = []
+    for name in names {
+        out.push(DiscoveredObject {
+            id: name.clone(),
+            schema_name: database_id.clone(),
+            name: name.clone(),
+            kind: "firestore_collection",
+            columns: [
+                DiscoveredColumn { name: "doc_id", type_name: "text", nullable: false },
+                DiscoveredColumn { name: "doc_updated_at", type_name: "timestamp", nullable: true },
+                DiscoveredColumn { name: "raw_json", type_name: "jsonb", nullable: false },
+            ],
+        })
+    }
+    out
+}
+
+/// Extracts all pages of a Firestore collection (optional incremental `updated_after`).
+pub fn extract_firestore_collection(
+    project_id: str,
+    database_id: str,
+    collection: str,
+    updated_after: str,
+    auth_token: str,
+    max_pages: u64,
+) -> ExtractBatch needs { FirestoreClient } fails { ConnectorErrorClass } {
+    let all_docs: Vec<FirestoreDocument> = []
+    let token = ""
+    let page_num: u64 = 0
+    let latest_ts = updated_after.clone()
+    while page_num < max_pages {
+        let page = FirestoreClient.fetch_documents(project_id, database_id, collection, updated_after, token, auth_token)?
+        for doc in page.documents {
+            if doc.update_time > latest_ts { latest_ts = doc.update_time.clone() }
+            all_docs.push(doc.clone())
+        }
+        if page.next_page_token.len() == 0 { break }
+        token = page.next_page_token
+        page_num = page_num + 1
+    }
+    let (cols, rows) = flatten_firestore_documents(all_docs)
+    ExtractBatch { columns: cols, rows: rows, next_watermark: latest_ts, warnings: [] }
+}

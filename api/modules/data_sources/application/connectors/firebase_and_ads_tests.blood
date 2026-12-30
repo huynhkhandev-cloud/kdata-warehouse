@@ -1,0 +1,171 @@
+namespace data_sources;
+
+layer FakeFirestoreOk: FirestoreClient {
+    fn list_collections(project_id: str, database_id: str, auth_token: str) -> Vec<str> fails { ConnectorErrorClass } {
+        let _ = project_id; let _ = database_id; let _ = auth_token
+        ["orders", "customers"]
+    }
+    fn fetch_documents(project_id: str, database_id: str, collection: str, updated_after: str, page_token: str, auth_token: str) -> FirestorePage fails { ConnectorErrorClass } {
+        let _ = project_id; let _ = database_id; let _ = collection; let _ = updated_after; let _ = auth_token
+        if page_token == "" {
+            return FirestorePage {
+                documents: [FirestoreDocument {
+                    doc_id: "doc-1",
+                    update_time: "2026-12-29T10:00:00Z",
+                    fields: [
+                        FirestoreField { key: "total", value_type: "double", value_text: "120.5" },
+                        FirestoreField { key: "meta", value_type: "map", value_text: "{\"channel\":\"web\"}" },
+                    ],
+                    raw_json: "{\"total\":120.5,\"meta\":{\"channel\":\"web\"}}",
+                }],
+                next_page_token: "page-2",
+            }
+        }
+        FirestorePage {
+            documents: [FirestoreDocument {
+                doc_id: "doc-2",
+                update_time: "2026-12-30T08:00:00Z",
+                fields: [
+                    FirestoreField { key: "total", value_type: "double", value_text: "250.0" },
+                ],
+                raw_json: "{\"total\":250.0}",
+            }],
+            next_page_token: "",
+        }
+    }
+}
+
+layer FakeAdsOk: AdPlatformClient {
+    fn list_accounts(provider: str, access_token: str) -> Vec<AdAccount> fails { ConnectorErrorClass } {
+        let _ = provider; let _ = access_token
+        [AdAccount { id: "act_101", name: "Kworks Growth", currency: "VND" }]
+    }
+    fn fetch_report(provider: str, account_id: str, preset_id: str, window_days: i64, access_token: str) -> AdReportResponse fails { ConnectorErrorClass } {
+        let _ = provider; let _ = account_id; let _ = preset_id; let _ = window_days; let _ = access_token
+        AdReportResponse {
+            rows: [
+                ["2026-12-29", "cmp_1", "Brand Search", "1000", "50", "125.0", "5.0"],
+                ["2026-12-30", "cmp_1", "Brand Search", "1200", "65", "140.5", "7.0"],
+            ],
+            retry_after_ms: 0,
+        }
+    }
+}
+
+layer FakeAdsRateLimited: AdPlatformClient {
+    fn list_accounts(provider: str, access_token: str) -> Vec<AdAccount> fails { ConnectorErrorClass } {
+        let _ = provider; let _ = access_token
+        []
+    }
+    fn fetch_report(provider: str, account_id: str, preset_id: str, window_days: i64, access_token: str) -> AdReportResponse fails { ConnectorErrorClass } {
+        let _ = provider; let _ = account_id; let _ = preset_id; let _ = window_days; let _ = access_token
+        fail ConnectorErrorClass.RateLimited
+    }
+}
+
+layer FakeOAuthExpired: oauth.OAuthProviderClient {
+    fn exchange_code(provider: str, code: str, code_verifier: str, redirect_uri: str) -> oauth.OAuthTokenSet fails { oauth.OAuthError } {
+        let _ = provider; let _ = code; let _ = code_verifier; let _ = redirect_uri
+        fail oauth.OAuthError.TokenExchangeFailed
+    }
+    fn refresh_token(provider: str, refresh_token: str) -> oauth.OAuthTokenSet fails { oauth.OAuthError } {
+        let _ = provider; let _ = refresh_token
+        fail oauth.OAuthError.RefreshFailed
+    }
+}
+
+test "firebase service account validation and nested Firestore flattening" {
+    let hdr = "-----BEGIN "
+    let ftr = "PRIVATE KEY-----"
+    let valid_sa = "{\"type\":\"service_account\",\"project_id\":\"kworks-app\",\"client_email\":\"sync@kworks-app.iam.gserviceaccount.com\",\"private_key\":\"${hdr}${ftr}\\nPLACEHOLDER\"}"
+    let proj = validate_firebase_service_account(valid_sa)?
+    assert proj == "kworks-app"
+    let bad_sa = try { let _ = validate_firebase_service_account(r#"{"type":"user","project_id":"x","client_email":"a@b","private_key":"k"}"#)?; false } catch { ConnectorErrorClass.Config => true, ConnectorErrorClass.Auth => false, ConnectorErrorClass.Transient => false, ConnectorErrorClass.RateLimited => false, ConnectorErrorClass.SourceSchemaChanged => false, ConnectorErrorClass.Fatal => false }
+    assert bad_sa
+
+    let discovered = provide { FakeFirestoreOk } { discover_firestore_collections("kworks-app", "(default)", "tok")? }
+    assert discovered.len() == 2
+    let batch = provide { FakeFirestoreOk } { extract_firestore_collection("kworks-app", "(default)", "orders", "2026-12-01T00:00:00Z", "tok", 10)? }
+    assert batch.rows.len() == 2
+    assert batch.next_watermark == "2026-12-30T08:00:00Z"
+    assert batch.columns.len() == 5
+}
+
+test "ad platform presets are data-driven and rate limit retries bound cleanly" {
+    let presets = list_ad_report_presets()
+    assert presets.len() == 6
+    assert find_ad_report_preset("google_ads", "campaign_daily") is Option.Some { .. }
+    assert find_ad_report_preset("meta_ads", "ad_set_daily") is Option.Some { .. }
+    assert find_ad_report_preset("tiktok_ads", "ad_daily") is Option.Some { .. }
+    let limited = try {
+        provide { FakeAdsRateLimited } { let _ = fetch_ad_report_with_retry("meta_ads", "act_1", "campaign_daily", 30, "tok")?; false }
+    } catch {
+        ConnectorErrorClass.RateLimited => true,
+        ConnectorErrorClass.Auth => false,
+        ConnectorErrorClass.Config => false,
+        ConnectorErrorClass.Transient => false,
+        ConnectorErrorClass.SourceSchemaChanged => false,
+        ConnectorErrorClass.Fatal => false,
+    }
+    assert limited
+}
+
+test "ad restated-window upsert yields zero duplicates and expired OAuth moves source to needs_attention" {
+    provide { std.sys.Host } {
+        let .Some(cfg) = testing_support.test_pool_config()? else { return }
+        provide { sql.pg.Open(cfg), std.sys.Random.Live } {
+            let key = [11u8; 32]
+            let tag = kernel.new_identifier()?
+            let owner = "user-${tag}"
+            let ws = workspaces.create_workspace(owner, "AdsWS", "adsws-${tag}")?
+            let src = register_connector_source(key, ws, owner, "Google Ads", "google_ads", r#"{"customer_id":"123","report_preset":"campaign_daily","window_days":30}"#, "", "placeholder")?
+
+            let .Some(preset) = find_ad_report_preset("google_ads", "campaign_daily") else { assert false; return }
+            let tbl = "brz_gads_win_test"
+            let rows_v1: Vec<Vec<str>> = [
+                ["2026-12-29", "cmp_1", "Brand Search", "1000", "50", "100.0", "4.0"],
+                ["2026-12-30", "cmp_1", "Brand Search", "1200", "65", "140.5", "7.0"],
+            ]
+            let rows_v2_restated: Vec<Vec<str>> = [
+                ["2026-12-29", "cmp_1", "Brand Search", "1050", "55", "112.25", "5.0"],
+                ["2026-12-30", "cmp_1", "Brand Search", "1200", "65", "140.5", "7.0"],
+            ]
+            let _ = upsert_window_rows_in_bronze(ws, src, "b1", tbl, preset.columns, preset.natural_key, rows_v1)?
+            let _ = upsert_window_rows_in_bronze(ws, src, "b2", tbl, preset.columns, preset.natural_key, rows_v2_restated)?
+            let count = warehouse.with_tenant_scalar_i64(ws, warehouse.WarehouseLayer.Bronzes, warehouse.TenantAccess.ReadOnly, "SELECT count(*) FROM bronzes.${tbl}")?
+            assert count == 2
+            let updated_json = warehouse.with_tenant_query_json(ws, warehouse.WarehouseLayer.Bronzes, "SELECT spend FROM bronzes.${tbl} WHERE report_date = '2026-12-29' AND campaign_id = 'cmp_1'", 5)?
+            assert updated_json.len() == 1
+            assert updated_json[0].contains("112.25")
+
+            // Expired OAuth connection -> sync marks source needs_attention.
+            let conn_id = kernel.new_identifier()?
+            let aad = "${ws}|${conn_id}"
+            let sa = kernel.seal_secret(key, aad, "old-acc")?
+            let sr = kernel.seal_secret(key, aad, "revoked-ref")?
+            oauth.insert_connection(conn_id, ws, owner, "google_ads", "ads@kworks.example", "adwords", sa, sr, -60)?
+            let _ = sql"UPDATE oauth.connections SET expires_at = now() - interval '10 minutes' WHERE id = $conn_id".exec()?
+            let sync_failed = try {
+                provide { FakeOAuthExpired, FakeAdsOk } {
+                    let _ = sync_ad_platform_window(key, ws, src, "google_ads", conn_id, "123", "campaign_daily", 30, tbl)?
+                    false
+                }
+            } catch {
+                DataSourceError.Forbidden => true,
+                DataSourceError.InvalidName => false,
+                DataSourceError.InvalidKind => false,
+                DataSourceError.InvalidEndpoint => false,
+                DataSourceError.NotFound => false,
+                DataSourceError.FetchFailed => false,
+                DataSourceError.BadPayload => false,
+                DataSourceError.Storage => false,
+                DataSourceError.Internal => false,
+            }
+            assert sync_failed
+            let .Some(after) = find_catalog_source(ws, src)? else { assert false; return }
+            assert after.status == "needs_attention"
+
+            let _ = warehouse.drop_tenant_partitions(ws)?
+        }
+    }
+}
